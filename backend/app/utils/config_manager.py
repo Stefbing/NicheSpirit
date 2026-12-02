@@ -15,18 +15,6 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar('T')
 
-# 全局线程池执行器（复用，避免频繁创建）
-_executor = None
-
-
-def _get_executor():
-    """获取或创建线程池执行器"""
-    global _executor
-    if _executor is None:
-        from concurrent.futures import ThreadPoolExecutor
-        _executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="db-worker")
-    return _executor
-
 
 def _get_timestamp_ms() -> int:
     """获取当前时间戳（毫秒）"""
@@ -252,20 +240,6 @@ async def get_user_devices(user_id: int, platform: Optional[str] = None) -> List
         return []
 
 
-async def add_device(user_id: int, platform: str, account: str, password: str, 
-               device_name: Optional[str] = None) -> str:
-    """
-    添加设备到用户账户（保留旧接口，仅存 account+password）
-    :param user_id: 用户ID
-    :param platform: 平台名称
-    :param account: 账号
-    :param password: 密码
-    :param device_name: 设备名称（可选，不传则用platform作为名称）
-    :return: 设备标识符（device_name）
-    """
-    return await add_cloud_device(user_id, platform, account, password, device_name=device_name)
-
-
 async def add_cloud_device(user_id: int, platform: str, account: str, password: str,
                           token: str = '', device_name: Optional[str] = None) -> str:
     """
@@ -421,131 +395,6 @@ async def delete_device_by_platform(user_id: int, platform: str) -> bool:
     except Exception as e:
         logger.error(f"[Device] 删除平台 {platform} 失败: {e}")
         raise
-
-
-async def update_cloud_device_token(user_id: int, platform: str, token: str,
-                                    device_name: Optional[str] = None) -> bool:
-    """
-    更新云设备的 token 记录（服务层刷新 token 后调用，保持设备配置组完整）
-    :param user_id: 用户ID
-    :param platform: 平台名称
-    :param token: 新 token 值
-    :param device_name: 设备名称（可选，不传则用 platform）
-    :return: 是否更新成功
-    """
-    def _update() -> bool:
-        final_device_name = device_name or platform
-        timestamp = _get_timestamp_ms()
-
-        with Session(engine) as session:
-            stmt = select(SystemConfig).where(
-                SystemConfig.user_id == user_id,
-                SystemConfig.key == 'token',
-                SystemConfig.platform == platform,
-                SystemConfig.device_name == final_device_name,
-                SystemConfig.is_active == True,
-            )
-            cfg = session.exec(stmt).first()
-
-            if cfg:
-                cfg.value = ConfigEncryptor.encrypt(token)
-                cfg.is_encrypted = True
-                cfg.updated_at = timestamp
-                session.add(cfg)
-            else:
-                cfg = SystemConfig(
-                    user_id=user_id,
-                    key='token',
-                    value=ConfigEncryptor.encrypt(token),
-                    is_encrypted=True,
-                    platform=platform,
-                    device_name=final_device_name,
-                    is_active=True,
-                    updated_at=timestamp,
-                )
-                session.add(cfg)
-
-            session.commit()
-            logger.info(f"[Device] token 已更新: platform={platform}, name={final_device_name}, user={user_id}")
-            return True
-
-    try:
-        return await _run_db_operation(_update)
-    except Exception as e:
-        logger.error(f"[Device] token 更新失败: {e}")
-        return False
-
-
-async def get_shared_devices_for_user(user_id: int) -> List[Dict[str, Any]]:
-    """
-    获取分享给该用户的设备配置列表（从 shared_device_config 表读取）
-    返回：每个共享设备包含 platform, device_key, 以及分享者的原始凭据
-    """
-    def _get_shared() -> List[Dict[str, Any]]:
-        with Session(engine) as session:
-            from backend.app.models.models import SharedDeviceConfig, DeviceShare, SystemConfig
-
-            # 查询该用户收到的所有有效分享
-            shares = session.exec(
-                select(DeviceShare).where(
-                    DeviceShare.to_user_id == user_id,
-                    DeviceShare.status == "accepted"
-                )
-            ).all()
-
-            result = []
-            for share in shares:
-                # 获取分享者 A 的原始凭据
-                device_keys = json.loads(share.device_keys) if share.device_keys else []
-                platforms = set()
-                for dk in device_keys:
-                    parts = dk.split('_', 1)
-                    if parts:
-                        platforms.add(parts[0])
-
-                if not platforms:
-                    continue
-
-                # 读取 A 的原始凭据
-                configs = session.exec(
-                    select(SystemConfig).where(
-                        SystemConfig.user_id == share.from_user_id,
-                        SystemConfig.key.in_(["account", "password"]),
-                        SystemConfig.platform.in_(list(platforms)),
-                        SystemConfig.is_active == True
-                    )
-                ).all()
-
-                from_creds = {}
-                for cfg in configs:
-                    plat = cfg.platform
-                    if plat not in from_creds:
-                        from_creds[plat] = {}
-                    if cfg.is_encrypted:
-                        from backend.app.utils.config_encryptor import ConfigEncryptor
-                        from_creds[plat][cfg.key] = ConfigEncryptor.decrypt(cfg.value)
-                    else:
-                        from_creds[plat][cfg.key] = cfg.value
-
-                for dk in device_keys:
-                    dk_platform = dk.split('_', 1)[0]
-                    creds = from_creds.get(dk_platform, {})
-                    result.append({
-                        'platform': dk_platform,
-                        'device_key': dk,
-                        'share_id': share.id,
-                        'from_user_id': share.from_user_id,
-                        'account': creds.get('account', ''),
-                        'password': creds.get('password', ''),
-                    })
-
-            return result
-
-    try:
-        return await _run_db_operation(_get_shared)
-    except Exception as e:
-        logger.error(f"Failed to get shared devices for user {user_id}: {e}")
-        return []
 
 
 async def delete_device(user_id: int, device_key: str) -> bool:

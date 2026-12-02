@@ -26,6 +26,7 @@ from backend.app.utils.cache_key_builder import (
     build_platform_first_user_cache_key,
     build_shared_creds_cache_key,
     build_dashboard_cache_key,
+    build_petkit_stats_cache_key,
 )
 from backend.app.scheduler.task_scheduler import scheduler
 from backend.app.scheduler.data_sync import sync_petkit_data, sync_cloudpets_data
@@ -43,19 +44,8 @@ class AppState:
         self.petkit_lock = asyncio.Lock()      # PetKit 全局实例互斥锁
         self.cloudpets = None
         self.cloudpets_lock = asyncio.Lock()    # CloudPets 全局实例互斥锁
-        self.data_refresh_task = None
 
 state = AppState()
-
-# 后台任务集合（防止 GC 回收导致任务丢失）
-_background_tasks: set = set()
-
-def _track_task(coro):
-    """创建并追踪后台任务，完成后自动移除"""
-    task = asyncio.create_task(coro)
-    _background_tasks.add(task)
-    task.add_done_callback(_background_tasks.discard)
-    return task
 
 async def _init_service_for_user(platform: str, user_id: int, account: str, password: str) -> bool:
     """Unified service initialization helper (CloudPets/PetKit only) — 加锁防并发覆盖"""
@@ -181,9 +171,6 @@ async def lifespan(app: FastAPI):
 
     logger.info(f"✓ Services initialized in {time.time() - svc_start:.2f}s")
 
-    # Init AppState
-    state.data_refresh_task = None
-
     # 启动时清理脏数据：user_id!=0 且 key 不在允许集合中的记录
     try:
         from backend.app.models.models import SystemConfig
@@ -279,14 +266,6 @@ app.include_router(share_router)
 
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
-def get_petkit():
-    """Get logged-in PetKit instance"""
-    if not state.petkit:
-        raise HTTPException(status_code=503, detail="PetKit service not initialized")
-    return state.petkit
-
-
-# --- 公共服务获取工具（消除重复代码） ---
 async def _get_user_credentials(user_id: int, platform: str):
     """获取用户指定平台的账号密码，返回 (account, password) 或 (None, None)
     【修复】自有凭据不足时回退到 SharedDeviceConfig 共享凭据"""
@@ -425,7 +404,7 @@ async def _update_petkit_cache_after_operation(owner_user_id: int, actor_user_id
     """
     try:
         from backend.app.utils.redis_cache import redis_cache
-        owner_key = f"user_{owner_user_id}_petkit_devices"
+        owner_key = build_user_cache_key(owner_user_id, "petkit_devices")
         cached = await redis_cache.get(owner_key)
         if not cached or not isinstance(cached, list):
             logger.debug(f"[WriteCache] 无缓存可更新（skip）: owner={owner_user_id}")
@@ -459,7 +438,7 @@ async def _update_petkit_cache_after_operation(owner_user_id: int, actor_user_id
 
         # 如果是共享用户操作，也更新 actor 的缓存
         if actor_user_id != owner_user_id:
-            actor_key = f"user_{actor_user_id}_petkit_devices"
+            actor_key = build_user_cache_key(actor_user_id, "petkit_devices")
             await redis_cache.set(actor_key, cached, ttl=300)
             logger.debug(f"[WriteCache] 同步更新 actor {actor_user_id} 缓存")
 
@@ -479,7 +458,7 @@ async def _update_cloudpets_servings_cache_after_feed(actor_user_id: int, amount
     """
     try:
         from backend.app.utils.redis_cache import redis_cache
-        cache_key = f"user_{actor_user_id}_cloudpets_servings"
+        cache_key = build_user_cache_key(actor_user_id, "cloudpets_servings")
         cached = await redis_cache.get(cache_key)
         if cached is not None:
             if isinstance(cached, dict):
@@ -494,7 +473,7 @@ async def _update_cloudpets_servings_cache_after_feed(actor_user_id: int, amount
         if creds and "cloudpets" in creds:
             owner_id = await _get_first_user_with_platform("cloudpets")
             if owner_id and owner_id != actor_user_id:
-                owner_key = f"user_{owner_id}_cloudpets_servings"
+                owner_key = build_user_cache_key(owner_id, "cloudpets_servings")
                 owner_cached = await redis_cache.get(owner_key)
                 if owner_cached is not None:
                     if isinstance(owner_cached, dict):
@@ -763,14 +742,24 @@ def verify_password(plain_password: str, hashed: str) -> bool:
     return bcrypt.checkpw(plain_password.encode("utf-8"), hashed.encode("utf-8"))
 
 
-# --- 系统配置全局缓存（存储在 Redis，启动时从 systemconfig 加载）---
+# --- 系统配置全局缓存 ---
+# 两级缓存：进程内内存（5min TTL，Redis 不可用时的兜底） + Redis（24h TTL，跨进程共享）
+_GLOBAL_CONFIG_CACHE: dict = {}
+_GLOBAL_CONFIG_CACHE_TIME: int = 0
+_GLOBAL_CONFIG_CACHE_TTL_MS = 5 * 60 * 1000
+
+
 async def _load_global_configs():
     """
-    启动时从 systemconfig 加载所有全局配置到 Redis
-    始终先读 DB，DB 缺失则回退环境变量（确保启动可用）
+    从 systemconfig 加载所有全局配置：
+    - 始终先读 DB（user_id=0），DB 缺失则回退环境变量
+    - 写入 Redis（24h TTL，不可用时静默跳过）
+    - 同时写入进程内内存缓存（Redis 宕机时的兜底，保证配置类接口不因此 500）
     """
     from backend.app.utils.config_manager import get_config_from_db
     from backend.app.utils.redis_cache import redis_cache
+
+    global _GLOBAL_CONFIG_CACHE, _GLOBAL_CONFIG_CACHE_TIME
 
     loaded = {}
     for key in _GLOBAL_CONFIG_KEYS:
@@ -785,22 +774,48 @@ async def _load_global_configs():
                 if env_val:
                     loaded[key] = env_val.strip()
 
+    # Redis 缓存（不可用时静默跳过，不影响启动）
     await redis_cache.set(_GLOBAL_CONFIG_REDIS_KEY, loaded, ttl=86400)
+    # 进程内兜底缓存（Redis 宕机时仍可读到正确配置）
+    _GLOBAL_CONFIG_CACHE = loaded
+    _GLOBAL_CONFIG_CACHE_TIME = int(time.time() * 1000)
+
     missing = [k for k in _GLOBAL_CONFIG_KEYS if k not in loaded]
     if missing:
         logger.warning(f"⚠ systemconfig+env 均缺失以下配置: {missing}")
     else:
-        logger.info(f"✓ 全局配置已加载到 Redis: {list(loaded.keys())}")
+        logger.info(f"✓ 全局配置已加载: {list(loaded.keys())}")
 
 
 async def _ensure_global_config(key: str) -> str:
-    """按需从 Redis 获取单个全局配置值，失败抛 500"""
+    """
+    按需获取单个全局配置值。
+    读取优先级：进程内缓存 → Redis → 重新加载(DB+env)。
+    Redis 不可用时仍可从 DB 直读并写入进程内缓存，避免误报 500。
+    仅当 DB 与 env 均无该配置时才抛 500。
+    """
     from backend.app.utils.redis_cache import redis_cache
+
+    global _GLOBAL_CONFIG_CACHE, _GLOBAL_CONFIG_CACHE_TIME
+    now = int(time.time() * 1000)
+
+    # 1) 进程内内存缓存（5min，兜底 Redis 宕机）
+    if _GLOBAL_CONFIG_CACHE and (now - _GLOBAL_CONFIG_CACHE_TIME) < _GLOBAL_CONFIG_CACHE_TTL_MS:
+        val = _GLOBAL_CONFIG_CACHE.get(key)
+        if val:
+            return val
+
+    # 2) Redis 缓存
     data = await redis_cache.get(_GLOBAL_CONFIG_REDIS_KEY) or {}
     val = data.get(key)
     if val:
         return val
+
+    # 3) 缓存未命中 → 重新加载（读 DB + env，并填充进程内缓存）
     await _load_global_configs()
+    val = _GLOBAL_CONFIG_CACHE.get(key)
+    if val:
+        return val
     data = await redis_cache.get(_GLOBAL_CONFIG_REDIS_KEY) or {}
     val = data.get(key)
     if not val:
@@ -827,7 +842,8 @@ async def wx_code2session(code: str) -> dict:
         "grant_type": "authorization_code",
     }
 
-    # 部分环境可能缺失系统 CA 证书，先尝试默认验证，失败则降级
+    # 部分环境可能缺失系统 CA 证书，先尝试默认验证，失败则降级；
+    # 同时兜底所有网络层异常（超时/协议错误/JSON 解析失败），统一转化为 502，避免泄漏 500
     for attempt, verify in enumerate([True, False]):
         try:
             client_kwargs = {"timeout": 10.0}
@@ -838,12 +854,20 @@ async def wx_code2session(code: str) -> dict:
                 resp = await client.get(url, params=params)
                 data = resp.json()
             break
-        except (httpx.ConnectError, ssl.SSLError) as e:
+        except (httpx.HTTPError, ssl.SSLError, ValueError) as e:
+            # httpx.HTTPError 覆盖 ConnectError/ConnectTimeout/ReadTimeout/RemoteProtocolError 等；
+            # ValueError 覆盖 resp.json() 解析失败（非 JSON 响应）
             if attempt == 0:
-                logger.warning(f"微信 API SSL 验证失败，尝试禁用验证重试: {e}")
+                logger.warning(f"微信 API 请求失败，尝试禁用 SSL 验证重试: {e}")
                 continue
-            logger.error(f"微信 API 请求失败（已尝试禁用 SSL）: {e}")
-            raise HTTPException(status_code=502, detail="微信服务请求失败（SSL 连接错误）")
+            logger.error(f"微信 API 请求失败（已尝试降级）: {e}")
+            raise HTTPException(
+                status_code=502,
+                detail="微信服务请求失败（请确认本地网络可访问 api.weixin.qq.com）",
+            )
+    else:
+        # 两次尝试均抛异常（理论上不会到达，上面的 except 已 raise）
+        raise HTTPException(status_code=502, detail="微信服务请求失败")
 
     if "errcode" in data and data["errcode"] != 0:
         logger.error(f"微信 code2session 失败: {data}")
@@ -1197,11 +1221,6 @@ def _trim_petkit_payload(devices: list) -> list:
 # ============================================================================
 # 通用辅助函数：从 get_current_user 提取 user_id（Token认证）
 # ============================================================================
-def _get_user_id(current_user: User) -> int:
-    """统一从 Token 认证用户提取 user_id"""
-    return current_user.id
-
-
 async def _get_shared_cache(key: str, user_id: int, platform: str):
     """【增强版】多级缓存回退机制
 
@@ -1259,7 +1278,7 @@ async def petkit_devices(current_user: User = Depends(get_current_user)):
     try:
         user_id = current_user.id
         # 优先读缓存（含共享回退）
-        cached = await _get_shared_cache(f"user_{user_id}_petkit_devices", user_id, "petkit")
+        cached = await _get_shared_cache(build_user_cache_key(user_id, "petkit_devices"), user_id, "petkit")
         if cached is not None:
             return cached
 
@@ -1270,11 +1289,12 @@ async def petkit_devices(current_user: User = Depends(get_current_user)):
         try:
             devices = await service.get_devices()
             # 写当前用户缓存
-            await redis_cache.set(f"user_{user_id}_petkit_devices", devices, ttl=300)
-            logger.info(f"[CacheLog] 写入PKT缓存: user={user_id} key=user_{user_id}_petkit_devices count={len(devices) if isinstance(devices, list) else '?'} TTL=300s")
+            device_cache_key = build_user_cache_key(user_id, "petkit_devices")
+            await redis_cache.set(device_cache_key, devices, ttl=300)
+            logger.info(f"[CacheLog] 写入PKT缓存: user={user_id} key={device_cache_key} count={len(devices) if isinstance(devices, list) else '?'} TTL=300s")
             # 【修复】共享用户获取数据后，同步写入所有者的权威缓存
             # 确保 Dashboard（读所有者键）立即可见
-            await _warm_owner_cache_if_shared(user_id, "petkit", f"user_{user_id}_petkit_devices", devices)
+            await _warm_owner_cache_if_shared(user_id, "petkit", device_cache_key, devices)
             return devices
         finally:
             await _release_service(service, is_temp)
@@ -1347,7 +1367,7 @@ async def petkit_daily_stats(device_id: Optional[str] = None, current_user: User
         if device_id == "null" or device_id == "":
             device_id = None
 
-        cache_key = f'user_{user_id}_petkit_stats_{device_id or "default"}'
+        cache_key = build_petkit_stats_cache_key(user_id, device_id or "default")
         cached_stats = await redis_cache.get(cache_key)
         if cached_stats:
             return cached_stats
@@ -1537,7 +1557,7 @@ async def petkit_devices_with_stats(current_user: User = Depends(get_current_use
     """Get devices with stats (cached, user-specific)"""
     try:
         user_id = current_user.id
-        cache_key = f'user_{user_id}_petkit_devices_with_stats'
+        cache_key = build_user_cache_key(user_id, "petkit_devices_with_stats")
         cached_data = await redis_cache.get(cache_key)
         if cached_data:
             return cached_data
@@ -1560,7 +1580,7 @@ async def petkit_devices_with_stats(current_user: User = Depends(get_current_use
         for device in devices:
             device_id = getattr(device, 'id', '') if hasattr(device, 'id') else ''
             if device_id:
-                stats_cache_key = f'user_{user_id}_petkit_stats_{device_id}'
+                stats_cache_key = build_petkit_stats_cache_key(user_id, device_id)
                 stats = await redis_cache.get(stats_cache_key)
                 if not stats:
                     stats = await service.get_daily_stats(device_id)
@@ -1587,7 +1607,7 @@ async def petkit_devices_with_stats(current_user: User = Depends(get_current_use
         # 【修复】同步写入基础 petkit_devices 缓存（供 /api/dashboard/data 读取）
         # devices-stats 接口被 litterbox 二级页面调用，但原来只写 _with_stats key
         # 导致 dashboard 接口读取 user_{uid}_petkit_devices 时为空！
-        base_cache_key = f'user_{user_id}_petkit_devices'
+        base_cache_key = build_user_cache_key(user_id, "petkit_devices")
         await redis_cache.set(base_cache_key, result, ttl=300)
         logger.info(f"[PetKit] devices-stats 已同步写入基础缓存: {base_cache_key}, {len(result)} 台设备")
 
@@ -1603,7 +1623,7 @@ async def cloudpets_servings_today(current_user: User = Depends(get_current_user
     """Get today's servings for current user (带共享缓存回退)"""
     try:
         user_id = current_user.id
-        cache_key = f'user_{user_id}_cloudpets_servings'
+        cache_key = build_user_cache_key(user_id, "cloudpets_servings")
         cached = await _get_shared_cache(cache_key, user_id, "cloudpets")
         if cached is not None:
             return cached
@@ -1656,7 +1676,7 @@ async def cloudpets_get_plans(current_user: User = Depends(get_current_user)):
     """Get feeding plans for current user (带共享缓存回退)"""
     try:
         user_id = current_user.id
-        cache_key = f'user_{user_id}_cloudpets_plans'
+        cache_key = build_user_cache_key(user_id, "cloudpets_plans")
         cached = await _get_shared_cache(cache_key, user_id, "cloudpets")
         if cached is not None:
             return cached
@@ -1686,11 +1706,6 @@ async def cloudpets_get_plans(current_user: User = Depends(get_current_user)):
         logger.error(f"Failed to get plans: {e}")
         return []
 
-async def _invalidate_cloudpets_owner_caches(owner_id: int, actor_user_id: int):
-    """【统一缓存同步】CloudPets 写操作后的完整缓存同步"""
-    await _sync_all_shared_caches("cloudpets", actor_user_id)
-
-
 async def _write_through_cloudpets_plans(actor_user_id: int, plans: list, ttl: int = 300):
     """
     【写入式缓存】将最新的计划列表写入 actor 和 owner 的缓存 key。
@@ -1698,7 +1713,7 @@ async def _write_through_cloudpets_plans(actor_user_id: int, plans: list, ttl: i
     """
     try:
         from backend.app.utils.redis_cache import redis_cache
-        cache_key = f"user_{actor_user_id}_cloudpets_plans"
+        cache_key = build_user_cache_key(actor_user_id, "cloudpets_plans")
         await redis_cache.set(cache_key, plans, ttl=ttl)
         await _warm_owner_cache_if_shared(actor_user_id, "cloudpets", cache_key, plans)
         logger.info(f"[WriteCache] CloudPets plans 已写入: actor={actor_user_id}, count={len(plans) if plans else 0}")
@@ -2164,7 +2179,7 @@ async def auth_refresh_token(request: RefreshTokenRequest, session: Session = De
 
 
 # --- Device Management APIs ---
-from backend.app.utils.config_manager import get_user_devices, add_device as add_device_to_db, delete_device
+from backend.app.utils.config_manager import get_user_devices, delete_device
 from backend.app.utils.config_manager import get_config_from_db, set_config_to_db as set_config_db
 
 
@@ -2329,9 +2344,9 @@ async def add_device_api(request: AddDeviceRequest, current_user: User = Depends
         await redis_cache.delete(build_user_cache_key(uid, 'cloudpets_plans'))
         # 【修复】设备新增可能改变"首个配置用户"，使缓存同步失效
         if request.platform in ('petkit', 'cloudpets'):
-            await redis_cache.delete(f"first_user:platform:{request.platform}")
+            await redis_cache.delete(build_platform_first_user_cache_key(request.platform))
         # 【修复】失效Dashboard缓存，确保返回主页时能看到新设备
-        await redis_cache.delete(f"dashboard:user_{uid}")
+        await redis_cache.delete(build_dashboard_cache_key(uid))
         logger.info(f"[AddDevice] 缓存已清除: user={uid}, dashboard_cache=已失效")
 
         return DeviceResponse(
@@ -2408,9 +2423,9 @@ async def delete_device_api(device_key: str, current_user: User = Depends(get_cu
         # 【修复】设备删除可能改变"首个配置用户"
         platform = device_key.split('_')[0] if '_' in device_key else device_key
         if platform in ('petkit', 'cloudpets'):
-            await redis_cache.delete(f"first_user:platform:{platform}")
+            await redis_cache.delete(build_platform_first_user_cache_key(platform))
         # 【修复】失效Dashboard缓存和共享凭据缓存
-        await redis_cache.delete(f"dashboard:user_{uid}")
+        await redis_cache.delete(build_dashboard_cache_key(uid))
         await redis_cache.delete(build_shared_creds_cache_key(uid))
         logger.info(f"[DeleteDevice] 缓存已清除: user={uid}, dashboard_cache=已失效, shared_creds=已失效")
 
@@ -3008,7 +3023,7 @@ async def delete_account(
 
 # --- Cache Monitoring APIs ---
 @app.get("/api/cache/stats")
-async def get_cache_stats(session: Session = Depends(get_session)):
+async def get_simple_cache_stats(session: Session = Depends(get_session)):
     """获取缓存统计信息
 
     返回缓存命中率、未命中率、总请求数等统计信息

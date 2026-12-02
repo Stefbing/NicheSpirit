@@ -1,21 +1,16 @@
 const cloudRequest = require('./utils/cloud_request.js');
 const BLEUtils = require('./utils/ble_scale.js');
+const api = require('./services/api.js');
 
 // 配置常量
 const CONFIG = {
-  MIN_VALID_WEIGHT: 30,  // 最小有效体重 30kg
-  MAX_WEIGHT: 200,       // 最大体重 200kg
   FRESHNESS_THRESHOLD: 10000  // 数据新鲜度阈值 10秒
 };
 
 App({
   globalData: {
-    // 环境标识
-    environment: "development",
     // 待处理的分享 token（登录前收到，登录后处理）
     _pendingShareToken: '',
-    /** 入口场景值（1007=分享卡片，其他见微信文档） */
-    _pendingShareScene: 0,
     /** 启动路径（用于判断是否需要 reLaunch） */
     _launchPath: '',
 
@@ -25,7 +20,6 @@ App({
     latestScaleData: null,
     scaleListeners: [],  // 订阅者列表
     scaleMembers: [],    // 预加载的成员数据
-    lastJumpWeight: 0,   // 上次跳转时的体重
     scaleConnectionStatus: 'offline',  // 设备在线状态（基于RSSI）
 
     // 数据去重相关
@@ -40,10 +34,6 @@ App({
     // 页面跳转锁
     scalePageNavigationInFlight: false,  // 防止重复跳转到称重页
     suppressScaleAutoNavigate: false,  // 绑定阶段抑制自动跳转
-
-    // 【架构重构】前端不再维护本地缓存，所有缓存逻辑统一在后端实现
-    // 保留：最后数据更新时间戳（用于智能判断是否需要强制刷新）
-    _lastDataUpdateTime: 0,
 
     // 【修复】启动时 token 刷新 Promise，供 fetchDashboardData 等待
     _startupRefreshPromise: null,
@@ -74,13 +64,6 @@ App({
     };
   },
 
-  /**
-   * 取消订阅设备发现事件（兼容旧接口）
-   */
-  unsubscribeDeviceDiscovery(callback) {
-    this._deviceDiscoveryListeners =
-      this._deviceDiscoveryListeners.filter(l => l.callback !== callback);
-  },
 
   /**
    * 清除已发现的设备列表
@@ -98,7 +81,6 @@ App({
         query: options.query,
       }));
       this.globalData._launchPath = options.path || '';
-      this.globalData._pendingShareScene = options.scene || 0;
       if (options.query && options.query.share_token) {
         this.globalData._pendingShareToken = options.query.share_token;
         console.log('[App] 📥 从 onLaunch 捕获 share_token:', options.query.share_token,
@@ -125,7 +107,6 @@ App({
     if (options) {
       if (options.query && options.query.share_token) {
         this.globalData._pendingShareToken = options.query.share_token;
-        this.globalData._pendingShareScene = options.scene || 0;
         console.log('[App] 📥 从 onShow 捕获 share_token:', options.query.share_token,
           '| 场景值:', options.scene, '(1007=分享卡片)');
       }
@@ -250,8 +231,6 @@ App({
     console.log(`[App] 📢 收到数据更新通知: source=${source}, keys=`, updatedKeys);
 
     // 记录最后更新时间
-    this.globalData._lastDataUpdateTime = Date.now();
-
     // 【架构重构】前端不再维护本地缓存
     // 改为：标记待刷新项，下次 fetchDashboardData 时传递给后端
     if (updatedKeys && updatedKeys.length > 0) {
@@ -292,36 +271,23 @@ App({
     }
 
     // 【架构重构】前端不再维护本地缓存，直接调用后端API
-    // 如果之前标记了待刷新项，通过 forceRefresh 参数传递给后端
+    // api.dashboard.get 内部已处理 token 鉴权（后端以 token 取用户，user_id 查询参数被忽略）
+    // 合并 forceRefresh 与待刷新项；清空待刷新项
     const pendingKeys = g._pendingRefreshKeys || [];
     const shouldForceRefresh = forceRefresh || pendingKeys.length > 0;
-    
-    // 构建请求URL
-    let url = `/api/dashboard/data?user_id=${userId}`;
-    if (shouldForceRefresh) {
-      url += `&force_refresh=${true}`;
-      // 清空待刷新项
+    if (pendingKeys.length) {
       g._pendingRefreshKeys = [];
       console.log('[App] 🔄 强制刷新 Dashboard（传递给后端）');
     }
 
-    // 创建请求Promise
-    return new Promise((resolve, reject) => {
-      cloudRequest.callContainer({
-        path: url,
-        method: 'GET',
-        success: (res) => {
-          console.log('[App] ✅ Dashboard数据获取成功');
-          // 记录最后更新时间
-          g._lastDataUpdateTime = Date.now();
-          resolve(res);
-        },
-        fail: (err) => {
-          console.error('[App] ❌ Dashboard数据获取失败:', err);
-          reject(err);
-        }
-      });
-    });
+    try {
+      const res = await api.dashboard.get(shouldForceRefresh);
+      console.log('[App] ✅ Dashboard数据获取成功');
+      return res;
+    } catch (err) {
+      console.error('[App] ❌ Dashboard数据获取失败:', err);
+      throw err;
+    }
   },
 
   async checkAndInitBluetooth(userId) {
@@ -629,14 +595,7 @@ App({
     try {
       console.log('[BLE] 🔍 开始加载成员数据...');
 
-      const res = await new Promise((resolve, reject) => {
-        cloudRequest.callContainer({
-          path: `/api/scale/members?user_id=${userId}`,
-          method: 'GET',
-          success: resolve,
-          fail: reject
-        });
-      });
+      const res = await api.scale.getMembers(userId);
 
       console.log('[BLE] 📦 成员接口返回:', res);
 
@@ -844,7 +803,6 @@ App({
     }
 
     // 记录本次跳转的体重
-    global.lastJumpWeight = currentWeight;
     global.scalePageNavigationInFlight = true;
 
     console.log('[BLE] 🚀 开始跳转...');

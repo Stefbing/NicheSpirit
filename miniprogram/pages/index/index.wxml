@@ -22,6 +22,23 @@
       </view>
     </view>
 
+    <!-- 首屏骨架屏（首次加载中展示） -->
+    <view wx:if="{{initialLoading}}" class="skeleton-wrap">
+      <view class="skeleton-card" wx:for="{{[1,2,3]}}" wx:key="*this" wx:for-item="i">
+        <view class="skeleton-icon shimmer"></view>
+        <view class="skeleton-lines">
+          <view class="skeleton-line w70 shimmer"></view>
+          <view class="skeleton-line w40 shimmer"></view>
+        </view>
+        <view class="skeleton-stats">
+          <view class="skeleton-stat shimmer"></view>
+          <view class="skeleton-stat shimmer"></view>
+        </view>
+      </view>
+    </view>
+
+    <!-- 空状态 / 设备列表（加载完成后展示） -->
+    <block wx:else>
     <!-- 空状态 -->
     <view wx:if="{{userDevices.length === 0}}" class="empty-state">
       <view class="empty-icon">📱</view>
@@ -40,83 +57,17 @@
         </view>
 
         <view class="device-cards">
-          <block wx:for="{{petDevices}}" wx:key="device_key">
-            <!-- 喂食机卡片 -->
-            <navigator wx:if="{{item.device_type === 'feeder'}}"
-                       url="/pages/feeder/feeder"
-                       class="device-card feeder-card stagger-{{index+1}}"
-                       bindlongpress="onLongPressDevice"
-                       data-device-key="{{item.device_key}}"
-                       data-device-name="{{item.display_name || item.device_name || '喂食机'}}">
-              <view class="card-left">
-                <view class="card-icon-wrapper feeder">
-                  <text class="card-icon">🍖</text>
-                  <view class="status-indicator {{item.status === 'active' ? 'online' : 'offline'}}"></view>
-                </view>
-                <view class="card-info">
-                  <text class="card-name">{{item.device_name || '喂食机'}}</text>
-                  <view class="card-status">
-                    <text class="status-text">{{item.status === 'active' ? '在线' : '待配置'}}</text>
-                  </view>
-                </view>
-              </view>
-
-              <view class="card-stats">
-                <view class="stat-item">
-                  <text class="stat-value">{{item.today_servings !== undefined ? item.today_servings : '--'}}</text>
-                  <text class="stat-unit">次</text>
-                  <text class="stat-label">今日投喂</text>
-                </view>
-                <view class="stat-item">
-                  <text class="stat-value">{{item.remaining_plans !== undefined ? item.remaining_plans : '--'}}</text>
-                  <text class="stat-unit">个</text>
-                  <text class="stat-label">计划剩余</text>
-                </view>
-              </view>
-
-              <view class="card-chevron">
-                <text class="chevron-icon">›</text>
-              </view>
-            </navigator>
-
-            <!-- 猫厕所卡片 -->
-            <navigator wx:if="{{item.device_type === 'litterbox'}}"
-                       url="/pages/litterbox/litterbox"
-                       class="device-card litterbox-card stagger-{{index+1}}"
-                       bindlongpress="onLongPressDevice"
-                       data-device-key="{{item.device_key}}"
-                       data-device-name="{{item.display_name || item.device_name || '猫厕所'}}">
-              <view class="card-left">
-                <view class="card-icon-wrapper litterbox">
-                  <text class="card-icon">🚽</text>
-                  <view class="status-indicator {{item.status === 'active' ? 'online' : 'offline'}}"></view>
-                </view>
-                <view class="card-info">
-                  <text class="card-name">{{item.device_name || '猫厕所'}}</text>
-                  <view class="card-status">
-                    <text class="status-text">{{item.status === 'active' ? '在线' : '待配置'}}</text>
-                  </view>
-                </view>
-              </view>
-
-              <view class="card-stats">
-                <view class="stat-item">
-                  <text class="stat-value">{{item.today_visits !== undefined ? item.today_visits : '--'}}</text>
-                  <text class="stat-unit">次</text>
-                  <text class="stat-label">今日如厕</text>
-                </view>
-                <view class="stat-item">
-                  <text class="stat-value">{{item.sand_level !== undefined ? item.sand_level : '--'}}</text>
-                  <text wx:if="{{item.sand_level !== undefined && item.sand_level !== '--'}}" class="stat-unit">%</text>
-                  <text class="stat-label">猫砂余量</text>
-                </view>
-              </view>
-
-              <view class="card-chevron">
-                <text class="chevron-icon">›</text>
-              </view>
-            </navigator>
-          </block>
+          <device-card
+            wx:for="{{petDevices}}"
+            wx:key="device_key"
+            type="{{item.device_type}}"
+            name="{{item.display_name || item.device_name || (item.device_type === 'feeder' ? '喂食机' : '猫厕所')}}"
+            status-text="{{item.status === 'active' ? '在线' : '待配置'}}"
+            status-type="{{item.status === 'active' ? 'online' : 'offline'}}"
+            stats="{{item.stats}}"
+            device-key="{{item.device_key}}"
+            bind:cardtap="onDeviceCardTap"
+            bind:longpress="onLongPressDevice" />
         </view>
       </view>
 
@@ -128,51 +79,21 @@
         </view>
 
         <view class="device-cards">
-          <block wx:for="{{healthDevices}}" wx:key="device_key">
-            <!-- 体脂秤卡片 -->
-            <navigator wx:if="{{item.device_type === 'scale'}}"
-                       url="/pages/scale/scale"
-                       class="device-card scale-card stagger-{{index+1}}"
-                       bindlongpress="onLongPressDevice"
-                       data-device-key="{{item.device_key}}"
-                       data-device-name="{{item.display_name || 'MIBFS'}}">
-              <view class="card-left">
-                <view class="card-icon-wrapper scale">
-                  <text class="card-icon">⚖️</text>
-                  <view class="status-indicator {{item.connectionStatus === 'online' ? 'online' : (item.connectionStatus === 'scanning' ? 'scanning' : 'offline')}}"></view>
-                </view>
-                <view class="card-info">
-                  <text class="card-name">{{item.display_name || 'MIBFS'}}</text>
-                  <view class="card-status">
-                    <text class="status-text">{{item.connectionStatus === 'online' ? '在线' : (item.connectionStatus === 'scanning' ? '扫描中' : '离线')}}</text>
-                  </view>
-                </view>
-              </view>
-
-              <view class="card-stats">
-                <view class="stat-item" wx:if="{{item.today_measurements !== undefined && item.today_measurements !== null}}">
-                  <text class="stat-value">{{item.today_measurements}}</text>
-                  <text class="stat-unit">次</text>
-                  <text class="stat-label">今日测量</text>
-                </view>
-                <view class="stat-item" wx:if="{{item.latest_body_fat !== undefined && item.latest_body_fat !== null}}">
-                  <text class="stat-value">{{item.latest_body_fat}}</text>
-                  <text class="stat-unit">%</text>
-                  <text class="stat-label">体脂率</text>
-                </view>
-                <view class="stat-empty" wx:if="{{(item.today_measurements === undefined || item.today_measurements === null || item.today_measurements === 0) && (item.latest_body_fat === undefined || item.latest_body_fat === null)}}">
-                  <text class="empty-text">暂无数据</text>
-                </view>
-              </view>
-
-              <view class="card-chevron">
-                <text class="chevron-icon">›</text>
-              </view>
-            </navigator>
-          </block>
+          <device-card
+            wx:for="{{healthDevices}}"
+            wx:key="device_key"
+            type="{{item.device_type}}"
+            name="{{item.display_name || item.device_name || 'MIBFS'}}"
+            status-text="{{item.connectionStatus === 'online' ? '在线' : (item.connectionStatus === 'scanning' ? '扫描中' : '离线')}}"
+            status-type="{{item.connectionStatus === 'online' ? 'online' : (item.connectionStatus === 'scanning' ? 'scanning' : 'offline')}}"
+            stats="{{item.stats}}"
+            device-key="{{item.device_key}}"
+            bind:cardtap="onDeviceCardTap"
+            bind:longpress="onLongPressDevice" />
         </view>
       </view>
     </scroll-view>
+    </block>
   </view>
 
   <!-- 添加设备弹窗 -->

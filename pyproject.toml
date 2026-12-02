@@ -15,21 +15,19 @@ dependencies = [
     "httpx",
     "requests",
     "pydantic",
-    "psycopg2-binary",
     "cryptography",
     "pycryptodome",
     "pillow",
     "charset-normalizer",
     "colorama",
-    "pyjwt>=2.8.0",
     "bcrypt>=4.0.0",
-    "websockets>=13,<14",
     "redis>=5.0.0",
+    "tzdata>=2024.1 ; sys_platform == 'win32'",
 ]
 
 [build-system]
 requires = ["setuptools>=64"]
-build-backend = "setuptools.backends._legacy:_Backend"
+build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["backend*"]

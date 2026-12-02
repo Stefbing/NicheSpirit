@@ -2,11 +2,11 @@
 Dashboard 缓存管理器 - 优化的缓存策略
 实现分层缓存、智能预热、命中率监控
 """
-import asyncio
 import logging
 import time
 from typing import Optional, Dict, Any, List
-from datetime import datetime, timedelta
+
+from backend.app.utils.cache_key_builder import build_user_cache_key, build_dashboard_cache_key
 
 logger = logging.getLogger(__name__)
 
@@ -26,12 +26,6 @@ CACHE_TTL = {
     'shared_creds': 600,        # 10分钟
 }
 
-# 缓存预热配置
-WARMUP_CONFIG = {
-    'enabled': True,
-    'batch_size': 10,           # 每批预热用户数
-    'interval': 60,             # 预热检查间隔（秒）
-}
 
 
 class DashboardCacheManager:
@@ -47,7 +41,6 @@ class DashboardCacheManager:
     
     def __init__(self, redis_cache):
         self.redis = redis_cache
-        self._warmup_task = None
         self._hit_stats = {
             'overall': {'hit': 0, 'miss': 0},
             'components': {'hit': 0, 'miss': 0},
@@ -64,7 +57,7 @@ class DashboardCacheManager:
         Returns:
             缓存的Dashboard数据，或None（未命中）
         """
-        cache_key = f"dashboard:user_{user_id}"
+        cache_key = build_dashboard_cache_key(user_id)
         cached = await self.redis.get(cache_key)
         
         if cached is not None:
@@ -88,7 +81,7 @@ class DashboardCacheManager:
             是否成功
         """
         try:
-            cache_key = f"dashboard:user_{user_id}"
+            cache_key = build_dashboard_cache_key(user_id)
             ttl = CACHE_TTL['dashboard_overall']
             
             await self.redis.set(cache_key, data, ttl=ttl)
@@ -109,7 +102,7 @@ class DashboardCacheManager:
         Returns:
             缓存的组件数据，或None（未命中）
         """
-        cache_key = f"user_{user_id}_{component}"
+        cache_key = build_user_cache_key(user_id, component)
         cached = await self.redis.get(cache_key)
         
         if cached is not None:
@@ -134,7 +127,7 @@ class DashboardCacheManager:
             是否成功
         """
         try:
-            cache_key = f"user_{user_id}_{component}"
+            cache_key = build_user_cache_key(user_id, component)
             ttl = CACHE_TTL.get(component, 300)
             
             await self.redis.set(cache_key, data, ttl=ttl)
@@ -144,78 +137,6 @@ class DashboardCacheManager:
             logger.error(f"[DashboardCache] L2 SET failed: {e}")
             return False
     
-    # =========================================================================
-    # 2. 智能缓存预热
-    # =========================================================================
-    
-    async def warmup_user_cache(self, user_id: int, dashboard_data: Dict[str, Any]):
-        """
-        预热指定用户的缓存
-        
-        在数据同步完成后调用，主动更新Dashboard缓存和组件缓存
-        
-        Args:
-            user_id: 用户ID
-            dashboard_data: 完整的Dashboard数据
-        """
-        if not WARMUP_CONFIG['enabled']:
-            return
-        
-        try:
-            # 1. 更新L1：Dashboard整体缓存
-            await self.set_dashboard_cache(user_id, dashboard_data)
-            
-            # 2. 更新L2：各组件缓存
-            components = ['petkit_devices', 'cloudpets_servings', 'cloudpets_plans', 'scale_stats']
-            for component in components:
-                if component in dashboard_data:
-                    await self.set_component_cache(user_id, component, dashboard_data[component])
-            
-            logger.info(f"[DashboardCache] 预热完成 user_id={user_id}")
-        except Exception as e:
-            logger.error(f"[DashboardCache] 预热失败 user_id={user_id}: {e}")
-    
-    async def warmup_all_users_cache(self, user_ids: List[int], data_fetcher):
-        """
-        批量预热所有用户的缓存
-        
-        Args:
-            user_ids: 用户ID列表
-            data_fetcher: 数据获取函数 async (user_id) -> dashboard_data
-        """
-        if not WARMUP_CONFIG['enabled']:
-            return
-        
-        logger.info(f"[DashboardCache] 开始批量预热 {len(user_ids)} 个用户")
-        
-        # 分批处理，避免并发过高
-        batch_size = WARMUP_CONFIG['batch_size']
-        for i in range(0, len(user_ids), batch_size):
-            batch = user_ids[i:i + batch_size]
-            
-            # 并发预热当前批次
-            tasks = [self._warmup_single_user(uid, data_fetcher) for uid in batch]
-            await asyncio.gather(*tasks, return_exceptions=True)
-            
-            logger.info(f"[DashboardCache] 批次 {i//batch_size + 1} 完成，用户数={len(batch)}")
-            
-            # 短暂休眠，避免Redis压力过大
-            await asyncio.sleep(0.1)
-        
-        logger.info(f"[DashboardCache] 批量预热完成，总用户数={len(user_ids)}")
-    
-    async def _warmup_single_user(self, user_id: int, data_fetcher):
-        """预热单个用户缓存"""
-        try:
-            dashboard_data = await data_fetcher(user_id)
-            if dashboard_data:
-                await self.warmup_user_cache(user_id, dashboard_data)
-        except Exception as e:
-            logger.warning(f"[DashboardCache] 预热用户失败 user_id={user_id}: {e}")
-    
-    # =========================================================================
-    # 3. 缓存失效管理
-    # =========================================================================
     
     async def invalidate_user_cache(self, user_id: int, components: Optional[List[str]] = None):
         """
@@ -229,14 +150,14 @@ class DashboardCacheManager:
             keys_to_delete = []
             
             # L1缓存
-            keys_to_delete.append(f"dashboard:user_{user_id}")
+            keys_to_delete.append(build_dashboard_cache_key(user_id))
             
             # L2缓存
             if components is None:
                 components = ['petkit_devices', 'cloudpets_servings', 'cloudpets_plans', 'scale_stats']
             
             for component in components:
-                keys_to_delete.append(f"user_{user_id}_{component}")
+                keys_to_delete.append(build_user_cache_key(user_id, component))
             
             # 批量删除
             for key in keys_to_delete:
@@ -317,65 +238,6 @@ class DashboardCacheManager:
         
         return stats
     
-    def reset_hit_stats(self):
-        """重置缓存命中率统计"""
-        self._hit_stats = {
-            'overall': {'hit': 0, 'miss': 0},
-            'components': {'hit': 0, 'miss': 0},
-        }
-        logger.info("[DashboardCache] 缓存命中率统计已重置")
-    
-    # =========================================================================
-    # 5. 后台预热任务
-    # =========================================================================
-    
-    async def start_warmup_scheduler(self, user_id_fetcher, data_fetcher):
-        """
-        启动后台缓存预热任务
-        
-        Args:
-            user_id_fetcher: 获取所有需要预热的用户ID async () -> List[int]
-            data_fetcher: 数据获取函数 async (user_id) -> dashboard_data
-        """
-        if self._warmup_task is not None:
-            logger.warning("[DashboardCache] 预热任务已在运行")
-            return
-        
-        async def warmup_loop():
-            """后台预热循环"""
-            while True:
-                try:
-                    # 获取所有用户ID
-                    user_ids = await user_id_fetcher()
-                    
-                    if user_ids:
-                        logger.info(f"[DashboardCache] 后台预热启动，用户数={len(user_ids)}")
-                        await self.warmup_all_users_cache(user_ids, data_fetcher)
-                    
-                    # 等待下次预热
-                    await asyncio.sleep(WARMUP_CONFIG['interval'])
-                except asyncio.CancelledError:
-                    logger.info("[DashboardCache] 预热任务被取消")
-                    break
-                except Exception as e:
-                    logger.error(f"[DashboardCache] 预热任务异常: {e}")
-                    await asyncio.sleep(WARMUP_CONFIG['interval'])
-        
-        self._warmup_task = asyncio.create_task(warmup_loop())
-        logger.info("[DashboardCache] 后台预热任务已启动")
-    
-    async def stop_warmup_scheduler(self):
-        """停止后台缓存预热任务"""
-        if self._warmup_task is not None:
-            self._warmup_task.cancel()
-            try:
-                await self._warmup_task
-            except asyncio.CancelledError:
-                pass
-            self._warmup_task = None
-            logger.info("[DashboardCache] 后台预热任务已停止")
-
-
 # 全局实例（在main.py中初始化）
 dashboard_cache_manager = None
 

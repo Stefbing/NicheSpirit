@@ -1,0 +1,315 @@
+/**
+ * ========================================
+ * 全局通用设计系统 (Common Design System)
+ * ----------------------------------------
+ * 收纳跨页面复用的基础类（弹窗 / 表单 / 按钮 / 设备卡片 / 状态）。
+ * 通过 app.wxss 的 @import 全局生效，解决「页面 wxss 样式隔离」
+ * 导致的通用类重复定义与跨页引用失效问题（U-1 / U-2）。
+ *
+ * 规则：
+ * 1. 此处只放「中性、可被各页覆盖」的基础样式；主题色（蓝）为默认。
+ * 2. 页面如需深色/绿色等主题，在各自 wxss 中重新定义同名类即可
+ *    （页面优先级高于 app.wxss，覆盖生效）。
+ * 3. 动画统一引用 app.wxss 的全局 keyframes：ani-modalUp / ani-maskIn
+ *    / ani-fadeInUp；状态点用全局 pulse。
+ * ========================================
+ */
+
+/* ========== 弹窗 ========== */
+.modal-mask {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.6);
+  backdrop-filter: blur(8rpx);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+  animation: ani-maskIn 0.2s cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+.modal-box {
+  width: 600rpx;
+  max-width: 85vw;
+  background: rgba(255, 255, 255, 0.98);
+  backdrop-filter: blur(20rpx);
+  border-radius: 24rpx;
+  padding: 40rpx 32rpx;
+  box-shadow: 0 20rpx 60rpx rgba(0, 0, 0, 0.2),
+              0 0 0 1rpx rgba(255, 255, 255, 0.5) inset;
+  animation: ani-modalUp 0.3s cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+.modal-title {
+  font-size: 32rpx;
+  font-weight: 700;
+  color: #1F2937;
+  text-align: center;
+  margin-bottom: 32rpx;
+  letter-spacing: 0.5rpx;
+}
+
+.modal-form {
+  padding: 40rpx 32rpx 32rpx;
+}
+
+/* ========== 表单 ========== */
+.form-group {
+  margin-bottom: 24rpx;
+}
+
+.form-label {
+  display: block;
+  font-size: 26rpx;
+  color: #374151;
+  margin-bottom: 12rpx;
+  font-weight: 600;
+}
+
+.form-input {
+  width: 100%;
+  height: 80rpx;
+  line-height: 80rpx;
+  font-size: 28rpx;
+  padding: 0 20rpx;
+  background: #F8FAFC;
+  border-radius: 14rpx;
+  border: 2rpx solid transparent;
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  box-sizing: border-box;
+}
+
+.form-input:focus {
+  background: #FFFFFF;
+  border-color: #3B82F6;
+  box-shadow: 0 0 0 4rpx rgba(59, 130, 246, 0.1);
+}
+
+/* ========== 按钮 ========== */
+.submit-btn {
+  width: 100%;
+  height: 80rpx;
+  font-size: 30rpx;
+  font-weight: 600;
+  color: #FFFFFF;
+  background: linear-gradient(135deg, #3B82F6 0%, #2563EB 100%);
+  border-radius: 14rpx;
+  border: none;
+  margin-top: 12rpx;
+  box-shadow: 0 8rpx 24rpx rgba(59, 130, 246, 0.3);
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.submit-btn:active {
+  transform: scale(0.98);
+  box-shadow: 0 4rpx 12rpx rgba(59, 130, 246, 0.2);
+}
+
+.submit-btn::after {
+  border: none;
+}
+
+.cancel-btn {
+  width: 100%;
+  height: 80rpx;
+  line-height: 80rpx;
+  font-size: 30rpx;
+  font-weight: 600;
+  color: #6B7280;
+  background: linear-gradient(135deg, #F3F4F6 0%, #E5E7EB 100%);
+  border-radius: 16rpx;
+  border: none;
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.cancel-btn:active {
+  transform: scale(0.98);
+  background: linear-gradient(135deg, #E5E7EB 0%, #D1D5DB 100%);
+}
+
+.cancel-btn::after {
+  border: none;
+}
+
+.share-cancel-btn {
+  width: 100%;
+  height: 80rpx;
+  font-size: 30rpx;
+  font-weight: 600;
+  color: #6B7280;
+  background: linear-gradient(135deg, #F3F4F6 0%, #E5E7EB 100%);
+  border-radius: 14rpx;
+  border: none;
+  transition: all 0.3s;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.share-cancel-btn::after {
+  border: none;
+}
+
+.share-cancel-btn:active {
+  transform: scale(0.98);
+}
+
+/* ========== 状态文案 ========== */
+.status-text {
+  font-size: 24rpx;
+  color: #6B7280;
+  font-weight: 500;
+}
+
+/* ========== 设备卡片（首页内联 & device-card 组件共用） ========== */
+.device-card {
+  animation: ani-fadeInUp 0.35s cubic-bezier(0.4, 0, 0.2, 1) both;
+  background: rgba(255, 255, 255, 0.95);
+  backdrop-filter: blur(10rpx);
+  border-radius: 24rpx;
+  padding: 32rpx;
+  margin-bottom: 20rpx;
+  box-shadow: 0 4rpx 16rpx rgba(0, 0, 0, 0.04),
+              0 0 0 1rpx rgba(0, 0, 0, 0.02) inset;
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+}
+
+.device-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 4rpx;
+  background: linear-gradient(90deg, #3B82F6 0%, #8B5CF6 100%);
+  opacity: 0;
+  transition: opacity 0.3s;
+}
+
+.device-card:active {
+  transform: translateY(-2rpx);
+  box-shadow: 0 8rpx 24rpx rgba(59, 130, 246, 0.12),
+              0 0 0 1rpx rgba(59, 130, 246, 0.1) inset;
+}
+
+.device-card:active::before {
+  opacity: 1;
+}
+
+.card-left {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+}
+
+.card-icon-wrapper {
+  width: 96rpx;
+  height: 96rpx;
+  border-radius: 20rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-right: 24rpx;
+  flex-shrink: 0;
+  position: relative;
+  box-shadow: 0 4rpx 12rpx rgba(0, 0, 0, 0.08);
+}
+
+.card-icon-wrapper.feeder {
+  background: linear-gradient(135deg, #FEF3C7 0%, #FDE68A 100%);
+}
+
+.card-icon-wrapper.litterbox {
+  background: linear-gradient(135deg, #DBEAFE 0%, #BFDBFE 100%);
+}
+
+.card-icon-wrapper.scale {
+  background: linear-gradient(135deg, #D1FAE5 0%, #A7F3D0 100%);
+}
+
+.card-icon {
+  font-size: 48rpx;
+  filter: drop-shadow(0 2rpx 4rpx rgba(0, 0, 0, 0.1));
+}
+
+.status-indicator {
+  position: absolute;
+  top: -4rpx;
+  right: -4rpx;
+  width: 24rpx;
+  height: 24rpx;
+  border-radius: 50%;
+  border: 3rpx solid #FFFFFF;
+  box-shadow: 0 2rpx 8rpx rgba(0, 0, 0, 0.15);
+}
+
+.status-indicator.online {
+  background: linear-gradient(135deg, #10B981 0%, #059669 100%);
+  box-shadow: 0 0 12rpx rgba(16, 185, 129, 0.5);
+}
+
+.status-indicator.scanning {
+  background: linear-gradient(135deg, #F59E0B 0%, #D97706 100%);
+  box-shadow: 0 0 12rpx rgba(245, 158, 11, 0.5);
+  animation: pulse 1.5s infinite;
+}
+
+.status-indicator.offline {
+  background: #D1D5DB;
+}
+
+.card-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.card-name {
+  font-size: 32rpx;
+  font-weight: 700;
+  color: #1F2937;
+  display: block;
+  margin-bottom: 8rpx;
+  letter-spacing: 0.5rpx;
+}
+
+.card-chevron {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 16rpx;
+  flex-shrink: 0;
+}
+
+.chevron-icon {
+  font-size: 48rpx;
+  color: #D1D5DB;
+  font-weight: 300;
+  line-height: 1;
+  transition: all 0.3s;
+}
+
+.device-card:active .chevron-icon {
+  color: #3B82F6;
+  transform: translateX(4rpx);
+}
+
+/* 状态点呼吸动画（全局，供 .status-indicator.scanning 引用） */
+@keyframes pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.5;
+  }
+}

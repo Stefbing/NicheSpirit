@@ -72,22 +72,3 @@ class ConfigEncryptor:
             return bytes(decrypted_bytearray).decode('utf-8')
         except Exception as e:
             raise ValueError(f"Decryption failed: {str(e)}")
-    
-    @classmethod
-    def batch_encrypt(cls, texts: list) -> list:
-        """批量加密（减少重复计算）"""
-        return [cls.encrypt(text) for text in texts]
-    
-    @classmethod
-    def batch_decrypt(cls, ciphertexts: list) -> list:
-        """批量解密（减少重复计算）"""
-        return [cls.decrypt(ct) for ct in ciphertexts]
-    
-    @classmethod
-    def set_key(cls, key: str):
-        """设置自定义密钥"""
-        if not key:
-            raise ValueError("Key cannot be empty")
-        cls._key = key.encode('utf-8')
-        cls._key_len = len(cls._key)
-        logger.warning("ConfigEncryptor key has been changed. This is not thread-safe.")

@@ -114,11 +114,6 @@ page {
   box-shadow: 0 0 8rpx rgba(16, 185, 129, 0.4);
 }
 
-.status-text {
-  font-size: 24rpx;
-  color: #64748B;
-  font-weight: 500;
-}
 
 /* ========== 数据统计网格 ========== */
 .stats-grid {

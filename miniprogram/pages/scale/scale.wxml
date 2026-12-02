@@ -1,6 +1,6 @@
 <view class="page">
     <!-- Hero卡片 - 设备状态概览 -->
-    <view class="hero-card {{pulseAnimation ? 'pulse' : ''}}">
+    <view class="hero-card">
         <view class="device-header">
             <view class="device-info">
                 <view class="device-icon">⚖️</view>
@@ -213,22 +213,6 @@
                     <text class="stat-unit">kg</text>
                 </view>
                 <text class="stat-range {{boneRangeClass}}">{{currentMember.gender === 'male' ? '2.5-4.0kg' : '2.0-3.5kg'}}</text>
-            </view>
-        </view>
-    </view>
-
-    <!-- 健康建议卡片 -->
-    <view class="advice-section {{appState === 'completed' && advice ? 'fade-in' : ''}}" wx:if="{{appState === 'completed' && advice}}">
-        <view class="advice-card {{adviceLevel}}">
-            <view class="advice-header">
-                <text class="advice-icon">{{adviceIcon}}</text>
-                <text class="advice-title">健康建议</text>
-            </view>
-            <view class="advice-body">
-                <text class="advice-text">{{advice}}</text>
-            </view>
-            <view class="advice-footer">
-                <text class="advice-time">{{currentMember.name || '当前成员'}} · {{currentMember.age}}岁 · {{currentMember.height}}cm</text>
             </view>
         </view>
     </view>

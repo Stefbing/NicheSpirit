@@ -1,3 +1,5 @@
+@import "./styles/common.wxss";
+
 /**
  * ========================================
  * 全局动画过渡定义
@@ -80,22 +82,4 @@
 }
 
 /* ---------- 步进延迟工具类 ---------- */
-/* 使用：在父容器添加 .stagger-children ，子项延迟递增 */
 .stagger-1  { animation-delay: 0.05s; }
-.stagger-2  { animation-delay: 0.1s; }
-.stagger-3  { animation-delay: 0.15s; }
-.stagger-4  { animation-delay: 0.2s; }
-.stagger-5  { animation-delay: 0.25s; }
-.stagger-6  { animation-delay: 0.3s; }
-.stagger-7  { animation-delay: 0.35s; }
-.stagger-8  { animation-delay: 0.4s; }
-.stagger-9  { animation-delay: 0.45s; }
-.stagger-10 { animation-delay: 0.5s; }
-
-/* ---------- 速度类 ---------- */
-.duration-fast   { animation-duration: 0.2s; }
-.duration-normal { animation-duration: 0.3s; }
-.duration-slow   { animation-duration: 0.5s; }
-
-/* ---------- 填充模式 ---------- */
-.fill-both { animation-fill-mode: both; }

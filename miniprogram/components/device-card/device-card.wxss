@@ -1,0 +1,63 @@
+/* 设备卡片内部统计区
+ * 原 index.wxss 中的卡片专属类已迁移至此（组件样式隔离），
+ * 与全局设计系统（app.wxss @import common.wxss 的 .device-card 等）协作：
+ * - 全局类：device-card / card-left / card-icon-wrapper / card-icon /
+ *           status-indicator / card-info / card-name / card-chevron / chevron-icon
+ * - 本文件（组件内）：card-stats / stat-* / card-status / stat-empty / empty-text
+ */
+
+.card-stats {
+  display: flex;
+  gap: 32rpx;
+  align-items: center;
+  margin-left: auto;
+}
+
+.stat-item {
+  text-align: right;
+}
+
+.stat-value {
+  font-size: 32rpx;
+  font-weight: 700;
+  color: #1F2937;
+  line-height: 1.2;
+  display: inline-block;
+  letter-spacing: -0.5rpx;
+}
+
+.stat-unit {
+  display: inline-block;
+  font-size: 20rpx;
+  color: #9CA3AF;
+  font-weight: 500;
+  line-height: 1;
+  vertical-align: baseline;
+  margin-left: 5rpx;
+}
+
+.stat-label {
+  font-size: 20rpx;
+  color: #9CA3AF;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.5rpx;
+  margin-top: 4rpx;
+  display: block;
+}
+
+.stat-empty {
+  text-align: right;
+}
+
+.empty-text {
+  font-size: 22rpx;
+  color: #CBD5E1;
+  font-weight: 400;
+}
+
+.card-status {
+  display: flex;
+  align-items: center;
+  gap: 8rpx;
+}

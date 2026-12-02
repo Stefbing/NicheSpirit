@@ -395,26 +395,10 @@ class PetKitService:
 
             return False
 
-    async def start(self):
-        """Initialize the session and login - deprecated, use initialize() instead"""
-        await self.initialize()
-
     async def close(self):
         """Close the session"""
         await self._close_session()
         self._initialized = False
-
-    async def get_client_methods(self):
-        if not self.client:
-            await self.initialize()
-
-        try:
-            import pypetkitapi.command as cmd
-            constants = {k: v for k, v in vars(cmd).items() if not k.startswith('_')}
-        except ImportError:
-            constants = {"error": "Could not import pypetkitapi.command"}
-
-        return {"methods": [m for m in dir(self.client) if not m.startswith('_')], "constants": constants}
 
     async def _refresh_devices(self):
         """刷新设备数据"""

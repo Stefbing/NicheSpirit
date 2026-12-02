@@ -15,6 +15,7 @@ from backend.app.services.petkit_service import PetKitService
 from backend.app.services.cloudpets_service import CloudPetsService
 from backend.app.utils.config_manager import get_config_from_db
 from backend.app.utils.redis_cache import redis_cache
+from backend.app.utils.cache_key_builder import build_user_cache_key
 from backend.app.utils.dashboard_cache_manager import get_dashboard_cache_manager
 
 logger = logging.getLogger(__name__)
@@ -68,7 +69,7 @@ async def sync_petkit_data():
                     continue
 
                 devices = await service.get_devices()
-                cache_key = f"user_{user_id}_petkit_devices"
+                cache_key = build_user_cache_key(user_id, "petkit_devices")
                 await redis_cache.set(cache_key, devices, ttl=CACHE_TTL)
                 success_count += 1
                 logger.debug(f"[DataSync] ✓ PetKit 用户 {user_id} 同步完成, {len(devices)} 台设备")
@@ -114,12 +115,12 @@ async def sync_cloudpets_data():
                 if isinstance(servings, dict) and str(servings.get("code")) in ("401", "500", "403"):
                     logger.warning(f"[DataSync] CloudPets 用户 {user_id} servings API 错误: code={servings.get('code')}")
                 else:
-                    await redis_cache.set(f"user_{user_id}_cloudpets_servings", servings, ttl=CACHE_TTL)
+                    await redis_cache.set(build_user_cache_key(user_id, "cloudpets_servings"), servings, ttl=CACHE_TTL)
 
                 # 喂食计划
                 plans = await service.get_feeding_plans()
                 if isinstance(plans, list):
-                    await redis_cache.set(f"user_{user_id}_cloudpets_plans", plans, ttl=CACHE_TTL)
+                    await redis_cache.set(build_user_cache_key(user_id, "cloudpets_plans"), plans, ttl=CACHE_TTL)
                     logger.debug(f"[DataSync] ✓ CloudPets 用户 {user_id} 同步完成, {len(plans)} 个计划")
                 elif isinstance(plans, dict) and str(plans.get("code")) in ("401", "500", "403"):
                     logger.warning(f"[DataSync] CloudPets 用户 {user_id} plans API 错误: code={plans.get('code')}")
@@ -198,25 +199,25 @@ async def _warmup_single_user_dashboard(user_id: int, cache_manager) -> bool:
         
         # 1. 预热L2组件缓存（从Redis读取最新数据）
         # PetKit设备
-        petkit_devices = await redis_cache.get(f"user_{user_id}_petkit_devices")
+        petkit_devices = await redis_cache.get(build_user_cache_key(user_id, "petkit_devices"))
         if petkit_devices is not None:
             await cache_manager.set_component_cache(user_id, 'petkit_devices', petkit_devices)
             warmup_count += 1
         
         # CloudPets投喂记录
-        cloudpets_servings = await redis_cache.get(f"user_{user_id}_cloudpets_servings")
+        cloudpets_servings = await redis_cache.get(build_user_cache_key(user_id, "cloudpets_servings"))
         if cloudpets_servings is not None:
             await cache_manager.set_component_cache(user_id, 'cloudpets_servings', cloudpets_servings)
             warmup_count += 1
         
         # CloudPets喂食计划
-        cloudpets_plans = await redis_cache.get(f"user_{user_id}_cloudpets_plans")
+        cloudpets_plans = await redis_cache.get(build_user_cache_key(user_id, "cloudpets_plans"))
         if cloudpets_plans is not None:
             await cache_manager.set_component_cache(user_id, 'cloudpets_plans', cloudpets_plans)
             warmup_count += 1
         
         # 体脂秤统计
-        scale_stats = await redis_cache.get(f"user_{user_id}_scale_stats")
+        scale_stats = await redis_cache.get(build_user_cache_key(user_id, "scale_stats"))
         if scale_stats is not None:
             await cache_manager.set_component_cache(user_id, 'scale_stats', scale_stats)
             warmup_count += 1

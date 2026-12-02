@@ -1,5 +1,7 @@
 const app = getApp()
 const cloudRequest = require('../../utils/cloud_request.js')
+const logger = require('../../utils/logger.js')
+const api = require('../../services/api.js')
 
 Page({
   data: {
@@ -16,6 +18,7 @@ Page({
     devicePassword: '',
     greeting: '',
     devicesLoaded: false,
+    initialLoading: true,
     // 体脂秤绑定流程
     showScalePermissionDialog: false,
     showScaleScanningDialog: false,
@@ -155,12 +158,24 @@ Page({
   
   /**
    * 检查当前设备在线状态
+   * 【性能优化】变更检测：仅当体脂秤连接状态实际变化时才触发 setData，
+   * 避免 5s 定时器的每轮无意义跨线程渲染（setData 经由 JS<->视图桥，开销高）。
    */
   checkCurrentDeviceStatus() {
     const app = getApp();
     const status = app.globalData.scaleConnectionStatus || 'offline';
-    console.log('[首页] 检查设备状态:', status);
-    
+
+    // 无体脂秤设备则无需更新，直接返回（不在定时器里空转 setData）
+    const hasScale = this.data.healthDevices.some(d => d.device_type === 'scale');
+    if (!hasScale) {
+      this._lastScaleStatus = null;
+      return;
+    }
+
+    // 状态未变化 → 跳过（核心优化点）
+    if (this._lastScaleStatus === status) return;
+    this._lastScaleStatus = status;
+
     const healthDevices = this.data.healthDevices.map(device => {
       if (device.device_type === 'scale') {
         // 对于体脂秤，使用全局扫描状态
@@ -171,42 +186,11 @@ Page({
       }
       return device;
     });
-    
+
     this.setData({ healthDevices });
   },
+
   
-  /**
-   * 更新设备在线状态
-   */
-  updateDeviceOnlineStatus(onlineStatusMap) {
-    const app = getApp();
-    const healthDevices = this.data.healthDevices.map(device => {
-      if (device.device_type === 'scale') {
-        // 使用全局扫描状态
-        return {
-          ...device,
-          connectionStatus: app.globalData.scaleConnectionStatus || 'offline'
-        };
-      }
-      return device;
-    });
-    
-    this.setData({ healthDevices });
-    console.log('[首页] 设备在线状态已更新:', healthDevices);
-  },
-  
-  // 检查登录状态
-  checkLoginStatus() {
-    const userInfo = wx.getStorageSync('userInfo');
-    if (!userInfo || !userInfo.user_id) {
-      wx.reLaunch({ url: '/pages/login/login' });
-      return;
-    }
-    this.setData({ userInfo });
-    if (!this.data.devicesLoaded) {
-      this.loadUserDevices();
-    }
-  },
   
   // 加载用户设备列表
   async loadUserDevices(forceRefresh = false) {
@@ -226,8 +210,8 @@ Page({
       const dashboardData = await app.fetchDashboardData(this.data.userInfo.user_id, 15000, forceRefresh)
       
       console.log('[首页] 📦 获取到dashboard数据')
-      console.log('[首页] 🔍 xiaomi_config:', dashboardData.xiaomi_config)
-      console.log('[首页] 🔍 scale_stats:', dashboardData.scale_stats)
+      logger.debug('[首页] xiaomi_config:', dashboardData.xiaomi_config)
+      logger.debug('[首页] scale_stats:', dashboardData.scale_stats)
       const petDevices = []
       const healthDevices = []
       const userDevices = []
@@ -260,6 +244,16 @@ Page({
             scaleDevice.today_measurements = scaleStats.today_count || 0
             scaleDevice.latest_body_fat = scaleStats.latest_body_fat !== undefined ? scaleStats.latest_body_fat : null
           }
+
+          // 形状化卡片统计（交由 device-card 组件渲染）
+          const scaleStatsArr = []
+          if (scaleDevice.today_measurements !== undefined && scaleDevice.today_measurements !== null) {
+            scaleStatsArr.push({ value: scaleDevice.today_measurements, unit: '次', label: '今日测量' })
+          }
+          if (scaleDevice.latest_body_fat !== undefined && scaleDevice.latest_body_fat !== null) {
+            scaleStatsArr.push({ value: scaleDevice.latest_body_fat, unit: '%', label: '体脂率' })
+          }
+          scaleDevice.stats = scaleStatsArr
 
           healthDevices.push(scaleDevice)
           userDevices.push(scaleDevice)
@@ -299,6 +293,12 @@ Page({
             feederDevice.remaining_plans = remaining
           }
 
+          // 形状化卡片统计（交由 device-card 组件渲染）
+          feederDevice.stats = [
+            { value: feederDevice.today_servings, unit: '次', label: '今日投喂' },
+            { value: feederDevice.remaining_plans, unit: '个', label: '计划剩余' },
+          ]
+
           petDevices.push(feederDevice)
           userDevices.push(feederDevice)
 
@@ -333,6 +333,12 @@ Page({
             litterboxDevice.sand_level = stats.sand_percent || 0
           }
 
+          // 形状化卡片统计（交由 device-card 组件渲染）
+          litterboxDevice.stats = [
+            { value: litterboxDevice.today_visits, unit: '次', label: '今日如厕' },
+            { value: litterboxDevice.sand_level, unit: '%', label: '猫砂余量' },
+          ]
+
           petDevices.push(litterboxDevice)
           userDevices.push(litterboxDevice)
         }
@@ -344,6 +350,10 @@ Page({
         healthDevices,
         devicesLoaded: true
       })
+
+      // 重置连接状态变更检测基线，并立即应用（避免重载后体脂秤丢失在线状态点）
+      this._lastScaleStatus = null
+      this.checkCurrentDeviceStatus()
 
       // BLE 条件启动：仅当用户配置了体脂秤时才初始化蓝牙
       if (dashboardData.xiaomi_config === true) {
@@ -360,6 +370,10 @@ Page({
       })
     } finally {
       this.isLoadingDevices = false
+      // 首屏骨架屏：首次加载结束即隐藏（成功或失败均不再展示）
+      if (this.data.initialLoading) {
+        this.setData({ initialLoading: false })
+      }
     }
   },
   
@@ -435,15 +449,11 @@ Page({
     wx.showLoading({ title: '添加中...' })
     
     try {
-      await cloudRequest.callContainer({
-        path: `/api/devices/add?user_id=${this.data.userInfo.user_id}`,
-        method: 'POST',
-        data: {
-          device_type: selectedDeviceType,
-          platform: selectedPlatform,
-          account: selectedDeviceType === 'scale' ? 'local' : deviceAccount,
-          password: selectedDeviceType === 'scale' ? 'local' : devicePassword
-        }
+      await api.devices.add(this.data.userInfo.user_id, {
+        device_type: selectedDeviceType,
+        platform: selectedPlatform,
+        account: selectedDeviceType === 'scale' ? 'local' : deviceAccount,
+        password: selectedDeviceType === 'scale' ? 'local' : devicePassword
       })
       
       // 如果是体脂秤，自动初始化"自己"成员（BLE 由后续 loadUserDevices 根据 xiaomi_config 条件启动）
@@ -485,27 +495,20 @@ Page({
   async initScaleSelfMember() {
     try {
       // 先检查是否已有"自己"成员
-      const res = await cloudRequest.callContainer({
-        path: `/api/family-members?user_id=${this.data.userInfo.user_id}`,
-        method: 'GET'
-      })
+      const res = await api.familyMembers.list(this.data.userInfo.user_id)
       
       const members = Array.isArray(res.data) ? res.data : (Array.isArray(res) ? res : [])
       const hasSelf = members.some(m => m.relationship === 'self')
       
       // 如果没有"自己"成员，创建默认成员
       if (!hasSelf) {
-        await cloudRequest.callContainer({
-          path: `/api/family-members?user_id=${this.data.userInfo.user_id}`,
-          method: 'POST',
-          data: {
-            name: this.data.userInfo.nickname || this.data.userInfo.phone_number || '我',
-            gender: '',
-            age: 0,
-            height: 0,
-            avatar_color: '',
-            relationship: 'self'
-          }
+        await api.familyMembers.create(this.data.userInfo.user_id, {
+          name: this.data.userInfo.nickname || this.data.userInfo.phone_number || '我',
+          gender: '',
+          age: 0,
+          height: 0,
+          avatar_color: '',
+          relationship: 'self'
         })
         console.log('✓ 已自动初始化体脂秤"自己"成员')
       }
@@ -602,10 +605,7 @@ Page({
     this._boundCheckInProgress = true
     let boundIds = []
     try {
-      const boundRes = await cloudRequest.callContainer({
-        path: `/api/devices/scale/bound?user_id=${userId}`,
-        method: 'GET',
-      })
+      const boundRes = await api.devices.getBoundScale(userId)
       if (boundRes && boundRes.bound && boundRes.device_id) {
         boundIds = [boundRes.device_id.toLowerCase()]
       }
@@ -654,13 +654,9 @@ Page({
     wx.showLoading({ title: '绑定中...', mask: true })
 
     try {
-      await cloudRequest.callContainer({
-        path: `/api/devices/scale/bind?user_id=${this.data.userInfo.user_id}`,
-        method: 'POST',
-        data: {
-          device_id: deviceId,
-          device_name: deviceName,
-        },
+      await api.devices.bindScale(this.data.userInfo.user_id, {
+        device_id: deviceId,
+        device_name: deviceName,
       })
 
       // 初始化"自己"成员
@@ -732,9 +728,25 @@ Page({
   },
 
   // 长按设备卡片 - 删除确认
+  // 设备卡片点击：根据类型跳转对应详情页（device-card 组件通过 bind:cardtap 触发）
+  onDeviceCardTap(e) {
+    const { type } = (e && e.detail) || {}
+    const urlMap = {
+      feeder: '/pages/feeder/feeder',
+      litterbox: '/pages/litterbox/litterbox',
+      scale: '/pages/scale/scale',
+    }
+    const url = urlMap[type]
+    if (url) {
+      wx.navigateTo({ url })
+    }
+  },
+
   onLongPressDevice(e) {
-    const deviceKey = e.currentTarget.dataset.deviceKey
-    const deviceName = e.currentTarget.dataset.deviceName
+    // 兼容自定义组件事件（detail）与原生 dataset 两种来源
+    const src = (e && e.detail) ? e.detail : (e && e.currentTarget ? e.currentTarget.dataset : {})
+    const deviceKey = src.deviceKey
+    const deviceName = src.name || src.deviceName
     
     // 检查是否共享设备（被分享者无权删除）
     const sharedDevices = this.data.userDevices.filter(d => d.is_shared)
@@ -768,24 +780,13 @@ Page({
       const platform = parts[0]
       const deviceType = parts[1]
       
-      // 如果是体脂秤，先假删成员（软删除）并停止蓝牙扫描
+      // 如果是体脂秤，先假删成员（软删除）
       if (deviceType === 'scale') {
         await this.softDeleteScaleMembers()
-        
-        // 停止全局蓝牙定时扫描
-        const app = getApp();
-        if (app && app.stopPeriodicScan) {
-          console.log('[首页] 删除体脂秤，停止蓝牙定时扫描');
-          app.stopPeriodicScan();
-          app.globalData.bleAdapterInitialized = false;
-        }
       }
       
       // 删除设备配置
-      const result = await cloudRequest.callContainer({
-        path: `/api/devices/${deviceKey}?user_id=${this.data.userInfo.user_id}`,
-        method: 'DELETE'
-      })
+      const result = await api.devices.remove(this.data.userInfo.user_id, deviceKey)
       
       console.log('[首页] 删除结果:', result)
 
@@ -826,20 +827,14 @@ Page({
   async softDeleteScaleMembers() {
     try {
       // 获取所有成员
-      const membersRes = await cloudRequest.callContainer({
-        path: `/api/family-members?user_id=${this.data.userInfo.user_id}`,
-        method: 'GET'
-      })
+      const membersRes = await api.familyMembers.list(this.data.userInfo.user_id)
 
       const members = Array.isArray(membersRes.data) ? membersRes.data : (Array.isArray(membersRes) ? membersRes : [])
 
       // 【修复】原代码错误使用 PUT 携带 is_active:false，但后端 PUT 不接受此字段
       // 改为调用 DELETE 端点（DELETE /api/family-members/{id} 是后端专门的软删除接口）
       for (const member of members) {
-        await cloudRequest.callContainer({
-          path: `/api/family-members/${member.id}?user_id=${this.data.userInfo.user_id}`,
-          method: 'DELETE'
-        }).catch(err => {
+        await api.familyMembers.remove(member.id, this.data.userInfo.user_id).catch(err => {
           console.warn(`[假删成员] 成员 ${member.name} 删除失败:`, err)
         })
       }
@@ -870,11 +865,6 @@ Page({
             if (app.clearDashboardCache) {
               app.clearDashboardCache();
             }
-            // 停止蓝牙扫描
-            if (app.stopPeriodicScan) {
-              console.log('[首页] 退出登录，停止蓝牙定时扫描');
-              app.stopPeriodicScan();
-            }
             // 重置蓝牙状态
             app.globalData.bleAdapterInitialized = false;
             app.globalData.bluetoothInitializing = false;
@@ -893,7 +883,6 @@ Page({
           wx.removeStorageSync('preventSilentLogin')
           // 【修复】清理待处理的分享 token，防止下个用户登入后误触发
           app.globalData._pendingShareToken = ''
-          app.globalData._pendingShareScene = 0
           // 【修复】清理刷新 token 刷新状态，避免下次登录时复用 stale Promise
           try {
             if (cloudRequest && cloudRequest.resetRefreshState) {
@@ -1027,15 +1016,7 @@ Page({
     this._sharingInProgress = true
     try {
       // 调用后端创建分享
-      const res = await cloudRequest.callContainer({
-        path: '/api/share/create',
-        method: 'POST',
-        data: {
-          device_keys: allKeys,
-        },
-        // 【修复】分享创建设置较短超时（15s），避免用户等待过久
-        timeout: 15000,
-      })
+      const res = await api.share.create(allKeys)
 
       if (res && res.share_token) {
         // 保存 share_token 供 onShareAppMessage 使用
@@ -1102,11 +1083,7 @@ Page({
         console.warn('[Share] ⚠️ 异步创建分享跳过：无可用设备')
         return
       }
-      const res = await cloudRequest.callContainer({
-        path: '/api/share/create',
-        method: 'POST',
-        data: { device_keys: allKeys },
-      })
+      const res = await api.share.create(allKeys)
       if (res && res.share_token) {
         console.log('[Share] ✅ 异步创建分享成功:', res.share_token)
       }
@@ -1152,10 +1129,7 @@ Page({
     this._shareCheckedFromUid = true
 
     try {
-      const res = await cloudRequest.callContainer({
-        path: `/api/share/pending-from-user?from_user_id=${fromUserId}`,
-        method: 'GET',
-      })
+      const res = await api.share.getPendingFromUser(fromUserId)
       console.log('[Share] from_uid 反查结果:', res)
       if (res && res.found && res.share && res.share.share_token) {
         if (res.share.status === 'accepted') {
@@ -1222,13 +1196,7 @@ Page({
     wx.showLoading({ title: '配置中…', mask: true })
 
     try {
-      const res = await cloudRequest.callContainer({
-        path: '/api/share/accept',
-        method: 'POST',
-        data: {
-          share_token: this.data.shareToken,
-        },
-      })
+      const res = await api.share.accept(this.data.shareToken)
 
       wx.hideLoading()
       if (res && res.success) {

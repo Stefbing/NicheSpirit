@@ -1,4 +1,7 @@
-const cloudRequest = require('../../utils/cloud_request.js');
+const errorHandler = require('../../services/errorHandler.js');
+const logger = require('../../utils/logger.js');
+const api = require('../../services/api.js');
+const { deviceKeyFor } = require('../../utils/device_keys.js');
 
 function getDefaultStats() {
   return {
@@ -51,64 +54,53 @@ Page({
     this.fetchStats({ silent: false });
   },
 
-  cleanNow() {
+  async cleanNow() {
     wx.showModal({
       title: '确认清理',
       content: '确定要立即清理猫砂盆吗？',
-      success: res => {
+      success: async (res) => {
         if (!res.confirm) {
           return;
         }
-
-        this.setData({ actionLoading: true });
-        wx.showLoading({
-          title: '发送指令中...'
-        });
 
         const userInfo = wx.getStorageSync('userInfo');
         if (!userInfo || !userInfo.user_id) {
           wx.showToast({ title: '请先登录', icon: 'none' });
           return;
         }
-        
-        cloudRequest.callContainer({
-          path: `/api/petkit/clean?user_id=${userInfo.user_id}`,
-          method: 'POST',
-          success: response => {
-            wx.hideLoading();
-            if (response.data && response.data.status === 'success') {
-              wx.showToast({
-                title: '清理指令已发送',
-                icon: 'success'
-              });
 
-              setTimeout(() => {
-                this.fetchStats({ silent: true });
-              }, 3000);
-            } else {
-              wx.showToast({
-                title: '操作失败',
-                icon: 'error'
-              });
-            }
-          },
-          fail: err => {
-            wx.hideLoading();
-            console.error('清理请求失败:', err);
-            wx.showToast({
-              title: '网络错误',
-              icon: 'error'
-            });
-          },
-          complete: () => {
-            this.setData({ actionLoading: false });
+        this.setData({ actionLoading: true });
+        wx.showLoading({ title: '发送指令中...' });
+
+        try {
+          // callContainer 已解包到业务体：返回即 {status:'success',...}
+          const result = await api.petkit.clean(userInfo.user_id);
+          wx.hideLoading();
+          if (result && result.status === 'success') {
+            wx.showToast({ title: '清理指令已发送', icon: 'success' });
+
+            // 指令下发后稍等再静默刷新统计
+            setTimeout(() => {
+              this.fetchStats({ silent: true });
+            }, 3000);
+          } else {
+            wx.showToast({ title: '操作失败', icon: 'error' });
           }
-        });
+        } catch (err) {
+          wx.hideLoading();
+          logger.error('[Litterbox] 清理请求失败:', err);
+          errorHandler.handle(err, {
+            toastMsg: '清理失败',
+            configContent: 'PetKit 猫厕所功能需要配置账号密码\n\n请在首页完成初始配置',
+          });
+        } finally {
+          this.setData({ actionLoading: false });
+        }
       }
     });
   },
 
-  fetchStats(options = {}) {
+  async fetchStats(options = {}) {
     const { showSkeleton = false, silent = true } = options;
     const userInfo = wx.getStorageSync('userInfo');
     if (!userInfo || !userInfo.user_id) return;
@@ -118,96 +110,72 @@ Page({
       refreshing: true
     });
 
-    cloudRequest.callContainer({
-      path: `/api/petkit/devices-stats?user_id=${userInfo.user_id}`,
-      success: res => {
-        // callContainer 已返回业务数据
-        const devicesWithStats = Array.isArray(res) ? res : [];
-        let stats = { ...this.data.stats };
+    try {
+      // api.petkit.getStats 已解包到业务体：直接为设备数组
+      const devicesWithStats = await api.petkit.getStats(userInfo.user_id);
+      const list = Array.isArray(devicesWithStats) ? devicesWithStats : [];
+      let stats = { ...this.data.stats };
 
-        if (devicesWithStats.length > 0) {
-          const firstDevice = devicesWithStats[0];
-          const stateSummary = firstDevice.state_summary || {};
+      if (list.length > 0) {
+        const firstDevice = list[0];
+        const stateSummary = firstDevice.state_summary || {};
 
-          stats = {
-            ...stats,
-            device_name: firstDevice.name || stats.device_name || '猫厕所',
-            today_visits: stateSummary.today_visits ?? stats.today_visits,
-            avg_duration: stateSummary.avg_duration ?? stats.avg_duration,
-            last_pet_weight: stateSummary.last_pet_weight ?? stats.last_pet_weight,
-            sand_percent: stateSummary.sand_percent ?? stats.sand_percent,
-            deodorant_days: stateSummary.deodorant_left_days ?? stats.deodorant_days,
-            frequent_restroom: stateSummary.frequent_restroom ?? stats.frequent_restroom,
-            box_full: stateSummary.box_full ?? stats.box_full,
-            sand_weight: stateSummary.sand_weight ?? stats.sand_weight,
-            work_state: stateSummary.work_state ?? stats.work_state,
-            warning: stateSummary.warning ?? firstDevice.warning ?? stats.warning
-          };
-        } else if (showSkeleton) {
-          stats = getDefaultStats();
-        }
+        stats = {
+          ...stats,
+          device_name: firstDevice.name || stats.device_name || '猫厕所',
+          today_visits: stateSummary.today_visits ?? stats.today_visits,
+          avg_duration: stateSummary.avg_duration ?? stats.avg_duration,
+          last_pet_weight: stateSummary.last_pet_weight ?? stats.last_pet_weight,
+          sand_percent: stateSummary.sand_percent ?? stats.sand_percent,
+          deodorant_days: stateSummary.deodorant_left_days ?? stats.deodorant_days,
+          frequent_restroom: stateSummary.frequent_restroom ?? stats.frequent_restroom,
+          box_full: stateSummary.box_full ?? stats.box_full,
+          sand_weight: stateSummary.sand_weight ?? stats.sand_weight,
+          work_state: stateSummary.work_state ?? stats.work_state,
+          warning: stateSummary.warning ?? firstDevice.warning ?? stats.warning
+        };
+      } else if (showSkeleton) {
+        stats = getDefaultStats();
+      }
 
-        this.setData({
-          stats,
-          loading: false,
-          refreshing: false
-        });
+      this.setData({
+        stats,
+        loading: false,
+        refreshing: false
+      });
 
-        // 【修复】通知首页刷新 petkit_devices 缓存（确保返回首页时显示最新数据）
-        const app = getApp();
-        if (app.notifyDataUpdate && devicesWithStats.length > 0) {
-          app.notifyDataUpdate('petkit', ['petkit_devices']);
-        }
+      // 【修复】通知首页刷新 petkit_devices 缓存（确保返回首页时显示最新数据）
+      const app = getApp();
+      if (app.notifyDataUpdate && list.length > 0) {
+        app.notifyDataUpdate('petkit', ['petkit_devices']);
+      }
 
-        if (!silent) {
-          if (stats.warning) {
-            wx.showModal({
-              title: '数据提示',
-              content: stats.warning,
-              showCancel: false
-            });
-          } else {
-            wx.showToast({
-              title: '数据已刷新',
-              icon: 'success',
-              duration: 1000
-            });
-          }
-        }
-      },
-      fail: err => {
-        console.error('获取统计数据失败:', err);
-        
-        // 检查是否是 503 服务未初始化
-        if (err.statusCode === 503) {
+      if (!silent) {
+        if (stats.warning) {
           wx.showModal({
-            title: '服务未配置',
-            content: 'PetKit 猫厕所功能需要配置账号密码\n\n请在首页完成初始配置',
-            showCancel: true,
-            cancelText: '取消',
-            confirmText: '去配置',
-            success: (res) => {
-              if (res.confirm) {
-                // 跳转到首页进行配置
-                wx.reLaunch({
-                  url: '/pages/index/index'
-                });
-              }
-            }
+            title: '数据提示',
+            content: stats.warning,
+            showCancel: false
           });
         } else {
           wx.showToast({
-            title: '获取数据失败',
-            icon: 'error'
+            title: '数据已刷新',
+            icon: 'success',
+            duration: 1000
           });
         }
-        
-        this.setData({
-          loading: false,
-          refreshing: false
-        });
       }
-    });
+    } catch (err) {
+      logger.error('[Litterbox] 获取统计数据失败:', err);
+      errorHandler.handle(err, {
+        toastMsg: '获取数据失败',
+        configContent: 'PetKit 猫厕所功能需要配置账号密码\n\n请在首页完成初始配置'
+      });
+      this.setData({
+        loading: false,
+        refreshing: false
+      });
+    }
   },
   
   // 下拉刷新
@@ -258,14 +226,8 @@ Page({
 
     wx.showLoading({ title: '准备分享...', mask: true });
 
-    cloudRequest.callContainer({
-      path: '/api/share/create',
-      method: 'POST',
-      data: {
-        from_user_id: userInfo.user_id,
-        device_keys: ['petkit_petkit'],
-      },
-      success: (res) => {
+    api.share.create([deviceKeyFor('petkit')], userInfo.user_id)
+      .then((res) => {
         wx.hideLoading();
         if (res && res.share_token) {
           this._pendingShareToken = res.share_token;
@@ -273,12 +235,11 @@ Page({
         } else {
           wx.showToast({ title: '分享创建失败', icon: 'none' });
         }
-      },
-      fail: (err) => {
+      })
+      .catch((err) => {
         wx.hideLoading();
         console.error('[Litterbox] 创建分享失败:', err);
         wx.showToast({ title: '分享创建失败', icon: 'none' });
-      }
-    });
+      });
   }
 });

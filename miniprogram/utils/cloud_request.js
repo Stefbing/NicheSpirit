@@ -7,9 +7,10 @@
  */
 
 // 配置：切换运行环境
+const logger = require('./logger');
 const CONFIG = {
   // 'cloud' - 云托管模式, 'local' - 本地调试模式, 'prod' - 生产模式
-  mode: 'prod',
+  mode: 'local',
 
   // 云托管配置
   cloudEnv: 'prod-d5g0so0137afcfdd5',
@@ -56,7 +57,7 @@ let _refreshingPromise = null;
  */
 function silentRefreshToken() {
   if (_refreshingPromise) {
-    console.log('[Auth] 已有 token 刷新在进行中，复用同一 Promise');
+    logger.debug('[Auth] 已有 token 刷新在进行中，复用同一 Promise');
     return _refreshingPromise;
   }
 
@@ -96,7 +97,7 @@ function silentRefreshToken() {
             clearTimeout(safetyTimer);
             if (res && res.token) {
               wx.setStorageSync('token', res.token);
-              console.log('[Auth] ✅ Token 静默刷新成功, refreshed=', !!res.refreshed);
+              logger.debug('[Auth] ✅ Token 静默刷新成功, refreshed=', !!res.refreshed);
               settle(resolve, { token: res.token, refreshed: !!res.refreshed });
             } else {
               settle(reject, new Error('refresh 响应缺少 token'));
@@ -348,7 +349,7 @@ function httpRequest(path, method, data, header, timeout) {
   const baseUrl = CONFIG.mode === 'local' ? CONFIG.localBaseUrl : CONFIG.prodBaseUrl;
   const url = `${baseUrl}${_encodePath(path)}`;
   const modeLabel = CONFIG.mode === 'local' ? '本地' : '生产';
-  console.log(`[Request] [${modeLabel}] → ${method} ${url}`);
+  logger.debug(`[Request] [${modeLabel}] → ${method} ${url}`);
 
   return new Promise((resolve, reject) => {
     const startTime = Date.now();
@@ -363,7 +364,7 @@ function httpRequest(path, method, data, header, timeout) {
       data: data,
       success: (res) => {
         const elapsed = Date.now() - startTime;
-        console.log(`[Request] ← ${res.statusCode} ${method} ${path} (${elapsed}ms)`);
+        logger.debug(`[Request] ← ${res.statusCode} ${method} ${path} (${elapsed}ms)`);
         if (res.statusCode >= 200 && res.statusCode < 300) {
           resolve(res.data);
         } else {

@@ -47,6 +47,10 @@ class RedisCache:
                 decode_responses=True,
                 socket_connect_timeout=3,
                 socket_timeout=3,
+                # redis-py 5.x+ 默认 RESP3，握手发 HELLO 命令；Redis < 6.0 不支持 HELLO
+                # （如本地 3.2.x 会报 unknown command 'HELLO'）。本项目仅用 get/set/ttl/
+                # delete/scan 等基础命令，RESP2 完全够用且兼容所有 Redis 版本。
+                protocol=2,
             )
             await self._redis.ping()
             self._connected = True
@@ -147,24 +151,6 @@ class RedisCache:
                 logger.info(f"[Cache] DEL pattern={pattern} count={count}")
         except Exception as e:
             logger.error(f"[Cache] delete_pattern失败 pattern={pattern} err={e}")
-    
-    async def exists(self, key: str) -> bool:
-        """检查键是否存在"""
-        if not self._connected or not self._redis:
-            return False
-        try:
-            return bool(await self._redis.exists(key))
-        except Exception:
-            return False
-    
-    async def get_ttl(self, key: str) -> int:
-        """获取key的剩余TTL（秒）"""
-        if not self._connected or not self._redis:
-            return -2
-        try:
-            return await self._redis.ttl(key)
-        except Exception:
-            return -2
     
     def get_stats(self) -> dict:
         """

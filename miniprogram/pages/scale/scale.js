@@ -1,5 +1,8 @@
-const cloudRequest = require('../../utils/cloud_request.js');
 const BLEUtils = require('../../utils/ble_scale.js');
+const BodyMetrics = require('../../utils/body_metrics.js');
+const logger = require('../../utils/logger.js');
+const api = require('../../services/api.js');
+const { deviceKeyFor } = require('../../utils/device_keys.js');
 
 // 成员加载 Promise（解决竞态条件：蓝牙数据早于成员加载到达）
 let _membersLoadPromise = null;
@@ -81,10 +84,6 @@ Page({
     bmr: null,
     visceralFat: null,
     boneMass: null,
-    standardWeight: null,
-    advice: null,
-    adviceLevel: 'normal',
-
     // ===== 弹窗控制 =====
     showAddMemberDialog: false,
     editingMemberId: null,
@@ -95,7 +94,6 @@ Page({
     newMemberGenderIndex: 0,
 
     // ===== 自动保存 =====
-    autoSaved: false,
     saving: false,
 
     // ===== 延迟重置定时器 =====
@@ -106,18 +104,10 @@ Page({
     // ===== 阻抗等待定时器 =====
     impedanceWaitTimer: null,
 
-    // ===== 动画控制 =====
-    pulseAnimation: false,
-    slideIn: false,
-    showResultPanel: false,
-
-    // ===== 蓝牙状态 =====
-    bleAvailable: false,
     connectedDevice: null,
     deviceOnlineStatus: 'offline',  // 设备在线状态（从app.js同步）
 
     // ===== 预计算值（供 WXML 绑定）=====
-    muscleMassPercent: 0,
     needleAngle: -90,
     statusPillText: '准备就绪',
     bmiRangeClass: '',
@@ -155,7 +145,6 @@ Page({
     // 【修复】息屏后不重置测量数据：如果已有测量结果，保持显示
     if (this.data.appState === APP_STATE.COMPLETED && this.data.measurementLocked) {
       console.log('[Scale] ✅ 保留已完成测量状态（屏幕唤醒）');
-      this.checkBLEState();
       this.syncDeviceOnlineStatus();
       return;
     }
@@ -180,8 +169,6 @@ Page({
     }
 
     // 检查蓝牙状态
-    this.checkBLEState();
-
     // 同步设备在线状态
     this.syncDeviceOnlineStatus();
   },
@@ -230,19 +217,6 @@ Page({
     _membersLoadPromise = null;
   },
 
-  // ======================
-  // 蓝牙状态检查
-  // ======================
-  checkBLEState() {
-    wx.getBluetoothAdapterState({
-      success: (res) => {
-        this.setData({ bleAvailable: res.available });
-      },
-      fail: () => {
-        this.setData({ bleAvailable: false });
-      }
-    });
-  },
 
   // 同步设备在线状态
   syncDeviceOnlineStatus() {
@@ -581,8 +555,6 @@ Page({
       bmr: null,
       visceralFat: null,
       boneMass: null,
-      standardWeight: null,
-      advice: null,
       needleAngle: -90,
       statusPillText: '准备就绪',
       matchedMember: null,
@@ -649,14 +621,7 @@ Page({
     // 否则从后端加载
     try {
       console.log('[Scale] 🔍 从后端加载成员...');
-      const res = await new Promise((resolve, reject) => {
-        cloudRequest.callContainer({
-          path: `/api/scale/members?user_id=${userInfo.user_id}`,
-          method: 'GET',
-          success: resolve,
-          fail: reject
-        });
-      });
+      const res = await api.scale.getMembers(userInfo.user_id);
 
       console.log('[Scale] 📦 成员接口返回:', res);
 
@@ -861,276 +826,48 @@ Page({
       this.setData({
         bmi: null, bodyFat: null, water: null, muscleMass: null,
         protein: null, bmr: null, visceralFat: null, boneMass: null,
-        bodyFatMissingData: true,
       });
       return;
     }
 
     const isMale = gender === 'male';
-    const heightCm = height;
-    const heightM = height / 100;
-    const bmi = weight / (heightM * heightM);
-
-    // 2. 去脂体重 (FFM) 计算 - BIA 核心
-    // 2026-06-12 更新：公式向 ZeppLife (小米米动) 靠拢
-    // 校准数据：用户(68.05kg, 444Ω, 33岁, 男, 167cm)
-    //   ZeppLife 体脂率 = 21.2%，反推 FFM = 53.62kg
-    // 公式结构：FFM = a*(h²/R) + b*W + c*age + d
-    let ffm = 0;
-    if (impedance > 0) {
-      const impedanceIndex = (heightCm * heightCm) / impedance;
-      if (isMale) {
-        // 校准后系数：体脂率结果向 ZeppLife 21.2% 靠拢
-        ffm = (0.49 * impedanceIndex) + (0.20 * weight) - (0.21 * age) + 16.0;
-      } else {
-        // 女性系数（待更多 ZeppLife 数据校准）
-        ffm = (0.49 * impedanceIndex) + (0.20 * weight) - (0.21 * age) + 12.0;
-      }
-    } else {
-      // 无阻抗时的 BMI 估算 (Deurenberg)
-      const bfp_estimate = isMale
-          ? (1.20 * bmi) + (0.23 * age) - 16.2
-          : (1.20 * bmi) + (0.23 * age) - 5.4;
-      ffm = weight * (1 - bfp_estimate / 100);
-    }
-
-    // 3. 边界约束 (Physiological Constraints)
-    // 去脂体重通常在体重的 55% - 92% 之间
-    ffm = Math.max(weight * 0.55, Math.min(weight * 0.92, ffm));
-
-    // 4. 计算体脂率 (Body Fat Percentage)
-    let bodyFat = ((weight - ffm) / weight) * 100;
-    // 约束体脂率范围
-    bodyFat = Math.max(isMale ? 3 : 8, Math.min(isMale ? 45 : 55, bodyFat));
-
-    // 反算最终 FFM (由于受体脂约束影响)
-    const finalFFM = weight * (1 - bodyFat / 100);
-
-    // 5. 核心指标导出
-
-    // 【水分率】向 ZeppLife 靠拢（2026-06-12 校准）
-    // ZeppLife 参考：54.1%（用户数据，男，33岁，68.05kg，阻抗444）
-    // 水分占 FFM 的比例约 68.6%（中国男性，体脂 ~21% 时）
-    const waterMass = finalFFM * 0.686;
-    const waterPercent = (waterMass / weight) * 100;
-
-    // 【骨盐量】向 ZeppLife 靠拢（2026-06-12 校准）
-    // ZeppLife 参考：骨重 5.5斤 = 2.75kg（用户数据）
-    // 骨盐量约占体重的 4.04%（基于用户数据反推：2.75/68.05 = 0.0404）
-    const boneMass = 0.0404 * weight;
-
-    // 【肌肉量】小米定义：FFM - 骨盐量
-    const muscleMass = finalFFM - boneMass;
-    const musclePercent = (muscleMass / weight) * 100;
-
-    // 【蛋白质率】向 ZeppLife 靠拢（2026-06-12 校准）
-    // ZeppLife 参考：20.7%（用户数据）
-    // 蛋白质占 FFM 的比例约 26.4%（基于用户数据反推）
-    const proteinMass = finalFFM * 0.264;
-    const proteinPercent = (proteinMass / weight) * 100;
-
-    // 【内脏脂肪等级】向 ZeppLife 靠拢（2026-06-12 校准）
-    // ZeppLife 参考：11（用户数据）
-    // 校准后公式：(bmi * 0.60) + (age * 0.15) - 8.5
-    let visceralFat = isMale
-        ? (bmi * 0.60) + (age * 0.15) - 8.5
-        : (bmi * 0.60) + (age * 0.15) - 7.5;
-    visceralFat = Math.max(1, Math.min(15, Math.round(visceralFat * 2) / 2));
-
-    // 【基础代谢】向 ZeppLife 靠拢（2026-06-12 校准）
-    // ZeppLife 参考：1475（用户数据）
-    // Mifflin-St Jeor 原公式对中国人群偏高，减去校准值
-    const bmrCalibrate = isMale ? 89 : 89;
-    const bmr = isMale
-        ? (10 * weight) + (6.25 * heightCm) - (5 * age) + 5 - bmrCalibrate
-        : (10 * weight) + (6.25 * heightCm) - (5 * age) - 161 - bmrCalibrate;
+    const m = BodyMetrics.computeBodyMetrics({ weight, impedance, height, age, gender });
 
     // 6. 更新 UI 数据
     this.setData({
-      bmi: parseFloat(bmi.toFixed(2)),
-      bodyFat: parseFloat(bodyFat.toFixed(1)),
+      bmi: m.bmi,
+      bodyFat: m.bodyFat,
 
       // 体脂相关字段
-      water: parseFloat(waterPercent.toFixed(1)),      // 水分 %
-      muscleRate: parseFloat(musclePercent.toFixed(1)), // 肌肉率 % (新增字段适配上传)
-      muscleMass: parseFloat(muscleMass.toFixed(2)),   // 肌肉量 kg (保留UI展示)
-      protein: parseFloat(proteinPercent.toFixed(1)),  // 蛋白质 %
-      boneMass: parseFloat(boneMass.toFixed(2)),       // 骨盐量 kg
+      water: m.water,
+      muscleRate: m.muscleRate,
+      muscleMass: m.muscleMass,
+      protein: m.protein,
+      boneMass: m.boneMass,
 
-      visceralFat: visceralFat,
-      bmr: Math.round(bmr),
+      visceralFat: m.visceralFat,
+      bmr: m.bmr,
 
       // 范围样式类
-      bmiRangeClass: this.getBmiRangeClass(bmi),
-      bodyFatRangeClass: this.getBodyFatRangeClass(bodyFat, isMale),
-      waterRangeClass: this.getWaterRangeClass(waterPercent, isMale),
-      muscleRangeClass: this.getMuscleRangeClass(muscleMass, weight, isMale),
-      proteinRangeClass: this.getProteinRangeClass(proteinPercent, isMale),
-      bmrRangeClass: this.getBmrRangeClass(bmr, isMale, age, weight),
-      visceralFatRangeClass: this.getVisceralFatRangeClass(visceralFat),
-      boneRangeClass: this.getBoneRangeClass(boneMass, isMale),
+      bmiRangeClass: BodyMetrics.getBmiRangeClass(m.bmi),
+      bodyFatRangeClass: BodyMetrics.getBodyFatRangeClass(m.bodyFat, isMale),
+      waterRangeClass: BodyMetrics.getWaterRangeClass(m.water, isMale),
+      muscleRangeClass: BodyMetrics.getMuscleRangeClass(m.muscleMass, weight, isMale),
+      proteinRangeClass: BodyMetrics.getProteinRangeClass(m.protein, isMale),
+      bmrRangeClass: BodyMetrics.getBmrRangeClass(m.bmr, isMale, age, weight),
+      visceralFatRangeClass: BodyMetrics.getVisceralFatRangeClass(m.visceralFat),
+      boneRangeClass: BodyMetrics.getBoneRangeClass(m.boneMass, isMale),
 
       // 范围文本
-      bmiRangeText: this.getBmiRangeText(bmi),
+      bmiRangeText: BodyMetrics.getBmiRangeText(m.bmi),
       bodyFatNormalRange: isMale ? '10-20%' : '18-28%'
     });
 
     // 控制台输出体脂数据
-    console.log('[Body Metrics] 计算结果:', {
-      weight: weight + 'kg',
-      bodyFat: bodyFat.toFixed(1) + '%',
-      muscleRate: musclePercent.toFixed(1) + '%',
-      water: waterPercent.toFixed(1) + '%',
-      protein: proteinPercent.toFixed(1) + '%',
-      visceralFat: visceralFat,
-      boneMass: boneMass.toFixed(2) + 'kg'
-    });
+    console.log('[Body Metrics] 计算结果:', m);
   },
 
-  // ======================
-  // BMI 范围分类
-  // ======================
-  getBmiRangeClass(bmi) {
-    if (bmi < 18.5) return 'underweight';
-    if (bmi < 24) return 'normal';
-    if (bmi < 28) return 'overweight';
-    return 'obese';
-  },
 
-  getBmiRangeText(bmi) {
-    if (bmi < 18.5) return '偏瘦';
-    if (bmi < 24) return '正常';
-    if (bmi < 28) return '偏胖';
-    return '肥胖';
-  },
-
-  // ======================
-  // 体脂率范围分类
-  // ======================
-  getBodyFatRangeClass(bodyFat, isMale) {
-    const min = isMale ? 10 : 18;
-    const max = isMale ? 20 : 28;
-
-    if (bodyFat < min) return 'low';
-    if (bodyFat <= max) return 'normal';
-    if (bodyFat <= (isMale ? 25 : 35)) return 'high';
-    return 'very-high';
-  },
-
-  // ======================
-  // 水分率范围分类
-  // ======================
-  getWaterRangeClass(water, isMale) {
-    const min = isMale ? 55 : 45;
-    const max = isMale ? 65 : 60;
-
-    if (water < min) return 'low';
-    if (water <= max) return 'normal';
-    return 'high';
-  },
-
-  // ======================
-  // 肌肉量范围分类（占体重百分比）
-  // ======================
-  getMuscleRangeClass(muscleMass, weight, isMale) {
-    const musclePercent = (muscleMass / weight) * 100;
-    const min = isMale ? 70 : 60;
-    const max = isMale ? 89 : 79;
-
-    if (musclePercent < min) return 'low';
-    if (musclePercent <= max) return 'normal';
-    return 'high';
-  },
-
-  // ======================
-  // 蛋白质率范围分类
-  // ======================
-  getProteinRangeClass(protein, isMale) {
-    const min = isMale ? 16 : 14;
-    const max = isMale ? 20 : 18;
-
-    if (protein < min) return 'low';
-    if (protein <= max) return 'normal';
-    return 'high';
-  },
-
-  // ======================
-  // 基础代谢范围分类（基于年龄和性别的粗略估算）
-  // ======================
-  getBmrRangeClass(bmr, isMale, age, weight) {
-    // BMR没有绝对的正常范围，这里只做简单判断
-    // 如果BMR过低（低于1000），可能表示代谢异常
-    if (bmr < 1000) return 'low';
-    return 'normal';
-  },
-
-  // ======================
-  // 内脏脂肪等级分类
-  // ======================
-  getVisceralFatRangeClass(visceralFat) {
-    if (visceralFat <= 9) return 'normal';
-    if (visceralFat <= 12) return 'high';
-    return 'very-high';
-  },
-
-  // ======================
-  // 骨量范围分类
-  // ======================
-  getBoneRangeClass(boneMass, isMale) {
-    const min = isMale ? 2.5 : 2.0;
-    const max = isMale ? 4.0 : 3.5;
-
-    if (boneMass < min) return 'low';
-    if (boneMass <= max) return 'normal';
-    return 'high';
-  },
-
-  // ======================
-  // 生成健康建议
-  // ======================
-  generateHealthAdvice(bmi, bodyFat, isMale, age) {
-    let text = '';
-    let level = 'normal'; // normal, warning, danger
-    let icon = '💡';
-
-    // BMI 相关建议
-    if (bmi < 18.5) {
-      text = '您的体重偏轻，建议增加营养摄入，适当进行力量训练增肌。';
-      level = 'warning';
-      icon = '⚠️';
-    } else if (bmi >= 24 && bmi < 28) {
-      text = '您的体重略超重，建议控制饮食热量，每周至少3次有氧运动。';
-      level = 'warning';
-      icon = '⚠️';
-    } else if (bmi >= 28) {
-      text = '您的体重超标较多，建议制定减重计划，咨询营养师或健身教练。';
-      level = 'danger';
-      icon = '🔴';
-    }
-
-    // 体脂率相关建议（优先级更高）
-    const highBodyFat = isMale ? bodyFat > 25 : bodyFat > 35;
-    const lowBodyFat = isMale ? bodyFat < 10 : bodyFat < 18;
-
-    if (highBodyFat) {
-      text = '体脂率偏高，建议减少高糖高脂食物，增加有氧运动和力量训练结合。';
-      level = 'warning';
-      icon = '⚠️';
-    } else if (lowBodyFat && age > 18) {
-      text = '体脂率偏低，请确保充足营养摄入，避免过度节食。';
-      level = 'warning';
-      icon = '⚠️';
-    }
-
-    // 正常范围
-    if (!text) {
-      text = '身体状况良好！保持均衡饮食和规律运动，继续加油！';
-      level = 'normal';
-      icon = '✅';
-    }
-
-    return { text, level, icon };
-  },
 
   // ======================
   // 自动保存测量数据
@@ -1144,32 +881,25 @@ Page({
     this.setData({ saving: true });
 
     try {
-      const res = await new Promise((resolve, reject) => {
-        cloudRequest.callContainer({
-          path: '/api/scale/measurements',
-          method: 'POST',
-          data: {
-            member_id: this.data.selectedMemberId,
-            weight: this.data.lockedWeight,
-            impedance: this.data.lockedImpedance || 0,
-            bmi: parseFloat(this.data.bmi),
-            body_fat: parseFloat(this.data.bodyFat),
-            water: parseFloat(this.data.water),
-            muscle_mass: parseFloat(this.data.muscleMass),
-            protein: parseFloat(this.data.protein),
-            bmr: parseFloat(this.data.bmr),
-            visceral_fat: parseFloat(this.data.visceralFat),
-            bone_mass: parseFloat(this.data.boneMass)  // 添加骨量字段
-          },
-          success: resolve,
-          fail: reject
-        });
-      });
+      const res = await api.scale.saveRecord(
+        this.data.selectedMemberId,
+        this.data.lockedWeight,
+        this.data.lockedImpedance || 0,
+        {
+          bmi: parseFloat(this.data.bmi),
+          body_fat: parseFloat(this.data.bodyFat),
+          water: parseFloat(this.data.water),
+          muscle_mass: parseFloat(this.data.muscleMass),
+          protein: parseFloat(this.data.protein),
+          bmr: parseFloat(this.data.bmr),
+          visceral_fat: parseFloat(this.data.visceralFat),
+          bone_mass: parseFloat(this.data.boneMass)  // 添加骨量字段
+        }
+      );
 
       if (res.code === 200) {
         console.log('[Scale] ✅ 自动保存成功:', res.message);
         this.setData({
-          autoSaved: true,
           saveCardClass: 'saved',
         });
         wx.showToast({
@@ -1187,7 +917,7 @@ Page({
         }
       }
     } catch (err) {
-      console.error('[Scale] ❌ 自动保存失败:', err);
+      logger.error('[Scale] ❌ 自动保存失败:', err);
       wx.showToast({
         title: '保存失败',
         icon: 'none'
@@ -1293,27 +1023,11 @@ Page({
       let res;
       if (isEditing) {
         // 编辑已有成员 — 使用 PUT
-        res = await new Promise((resolve, reject) => {
-          cloudRequest.callContainer({
-            path: `/api/family-members/${editingMemberId}?user_id=${userInfo.user_id}`,
-            method: 'PUT',
-            data: memberData,
-            success: resolve,
-            fail: reject
-          });
-        });
+        res = await api.familyMembers.update(editingMemberId, userInfo.user_id, memberData);
         console.log('[Scale] ✅ 更新成员返回:', res);
       } else {
         // 新建成员 — 使用 POST
-        res = await new Promise((resolve, reject) => {
-          cloudRequest.callContainer({
-            path: `/api/family-members?user_id=${userInfo.user_id}`,
-            method: 'POST',
-            data: memberData,
-            success: resolve,
-            fail: reject
-          });
-        });
+        res = await api.familyMembers.create(userInfo.user_id, memberData);
         console.log('[Scale] ✅ 添加成员返回:', res);
       }
 
@@ -1369,7 +1083,7 @@ Page({
         throw new Error('返回数据异常');
       }
     } catch (err) {
-      console.error('[Scale] 保存成员失败:', err);
+      logger.error('[Scale] 保存成员失败:', err);
       wx.showToast({ title: '保存失败', icon: 'none' });
     }
   },
@@ -1426,14 +1140,7 @@ Page({
     if (!userInfo || !userInfo.user_id) return;
 
     try {
-      const res = await new Promise((resolve, reject) => {
-        cloudRequest.callContainer({
-          path: `/api/family-members/${memberId}?user_id=${userInfo.user_id}`,
-          method: 'DELETE',
-          success: resolve,
-          fail: reject
-        });
-      });
+      const res = await api.familyMembers.remove(memberId, userInfo.user_id);
 
       console.log('[Scale] ✅ 删除成员返回:', res);
 
@@ -1462,7 +1169,7 @@ Page({
         throw new Error('返回数据异常');
       }
     } catch (err) {
-      console.error('[Scale] 删除成员失败:', err);
+      logger.error('[Scale] 删除成员失败:', err);
       wx.showToast({ title: '删除失败', icon: 'none' });
     }
   },
@@ -1492,14 +1199,8 @@ Page({
 
     wx.showLoading({ title: '准备分享...', mask: true });
 
-    cloudRequest.callContainer({
-      path: '/api/share/create',
-      method: 'POST',
-      data: {
-        from_user_id: userInfo.user_id,
-        device_keys: ['xiaomi_xiaomi'],
-      },
-      success: (res) => {
+    api.share.create([deviceKeyFor('xiaomi')], userInfo.user_id)
+      .then((res) => {
         wx.hideLoading();
         if (res && res.share_token) {
           this._pendingShareToken = res.share_token;
@@ -1507,12 +1208,14 @@ Page({
         } else {
           wx.showToast({ title: '分享创建失败', icon: 'none' });
         }
-      },
-      fail: (err) => {
+      })
+      .catch((err) => {
         wx.hideLoading();
         console.error('[Scale] 创建分享失败:', err);
         wx.showToast({ title: '分享创建失败', icon: 'none' });
-      }
-    });
-  }
+      });
+  },
+
+  // 阻止 modal 内部点击冒泡到遮罩层（wxml catchtap="stopPropagation"）
+  stopPropagation() {}
 });

@@ -3,3 +3,9 @@ __pycache__
 .git
 .vercel
 *.pyc
+# 安全：禁止将密钥/本地配置打进镜像
+.env
+.env.*
+*.env
+# 本地记忆与快照
+.workbuddy

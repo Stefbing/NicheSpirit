@@ -1,15 +1,9 @@
-const cloudRequest = require('../../utils/cloud_request.js');
+const logger = require('../../utils/logger.js');
+const errorHandler = require('../../services/errorHandler.js');
+const api = require('../../services/api.js');
+const { deviceKeyFor } = require('../../utils/device_keys.js');
 
-/**
- * 【修复】记录每个外部接口调用的请求参数与返回数据
- */
-function logApiCall(apiName, path, method, data, response, isError) {
-  const prefix = isError ? '❌' : '✅';
-  const truncated = response !== undefined && response !== null
-    ? (typeof response === 'object' ? JSON.stringify(response).slice(0, 500) : String(response).slice(0, 500))
-    : '(empty)';
-  console.log(`[API] ${prefix} ${apiName} | ${method} ${path} | req=${JSON.stringify(data || {})} | res=${truncated}`);
-}
+const CLOUDPETS_CONFIG_HINT = 'CloudPets 喂食器功能需要配置账号密码\n\n请在首页完成初始配置';
 
 Page({
   data: {
@@ -52,212 +46,105 @@ Page({
   },
 
   // 获取今日喂食次数
-  fetchTodayServings() {
+  async fetchTodayServings() {
     const userInfo = wx.getStorageSync('userInfo');
     if (!userInfo || !userInfo.user_id) return;
-    
-    const path = `/api/cloudpets/servings_today?user_id=${userInfo.user_id}`;
-    console.log('[API] 📤 GET', path);
-    cloudRequest.callContainer({
-      path,
-      method: 'GET',
-      success: res => {
-        logApiCall('fetchTodayServings', path, 'GET', null, res);
-        if (res && typeof res === 'object' && res.result !== undefined) {
-          this.setData({ todayServings: res.result });
-        } else if (typeof res === 'number') {
-          this.setData({ todayServings: res });
-        }
-      },
-      fail: err => {
-        logApiCall('fetchTodayServings', path, 'GET', null, err, true);
-        console.error('获取今日喂食次数失败:', err);
+
+    try {
+      const res = await api.cloudpets.getServingsToday(userInfo.user_id);
+      if (res && typeof res === 'object' && res.result !== undefined) {
+        this.setData({ todayServings: res.result });
+      } else if (typeof res === 'number') {
+        this.setData({ todayServings: res });
       }
-    });
+    } catch (err) {
+      logger.error('获取今日喂食次数失败:', err);
+    }
   },
 
-  feedOne() {
+  async feedOne() {
     const { feedAmount } = this.data;
     const userInfo = wx.getStorageSync('userInfo');
     if (!userInfo || !userInfo.user_id) {
       wx.showToast({ title: '请先登录', icon: 'none' });
       return;
     }
-    
-    this.setData({ actionLoading: true });
-    wx.showLoading({
-      title: '正在投喂...'
-    });
 
-    const path = `/api/cloudpets/feed?user_id=${userInfo.user_id}`;
-    const data = { amount: feedAmount };
-    console.log('[API] 📤 POST', path, data);
-    cloudRequest.callContainer({
-      path,
-      method: 'POST',
-      data,
-      success: res => {
-        logApiCall('feedOne', path, 'POST', data, res);
-        wx.hideLoading();
-        this.setData({ actionLoading: false });
-        wx.showToast({
-          title: `已投喂 ${feedAmount} 份`,
-          icon: 'success'
-        });
-        // 刷新今日喂食次数
-        this.fetchTodayServings();
-        // 【修复】使用统一的数据更新通知接口，确保返回首页时能显示最新数据
-        const app = getApp();
-        app.notifyDataUpdate('feeder', ['cloudpets_servings']);
-      },
-      fail: err => {
-        wx.hideLoading();
-        this.setData({ actionLoading: false });
-        console.error('投喂请求失败:', err);
-        
-        // 检查是否是 503 服务未初始化
-        if (err.statusCode === 503) {
-          wx.showModal({
-            title: '服务未配置',
-            content: 'CloudPets 喂食器功能需要配置账号密码\n\n请在首页完成初始配置',
-            showCancel: true,
-            cancelText: '取消',
-            confirmText: '去配置',
-            success: (res) => {
-              if (res.confirm) {
-                // 跳转到首页进行配置
-                wx.reLaunch({
-                  url: '/pages/index/index'
-                });
-              }
-            }
-          });
-        } else {
-          wx.showToast({
-            title: '网络错误',
-            icon: 'error'
-          });
-        }
-      }
-    });
+    this.setData({ actionLoading: true });
+    wx.showLoading({ title: '正在投喂...' });
+
+    try {
+      await api.cloudpets.feedNow(userInfo.user_id, feedAmount);
+      wx.hideLoading();
+      this.setData({ actionLoading: false });
+      wx.showToast({ title: `已投喂 ${feedAmount} 份`, icon: 'success' });
+      // 刷新今日喂食次数
+      this.fetchTodayServings();
+      // 【修复】使用统一的数据更新通知接口，确保返回首页时能显示最新数据
+      const app = getApp();
+      app.notifyDataUpdate('feeder', ['cloudpets_servings']);
+    } catch (err) {
+      wx.hideLoading();
+      this.setData({ actionLoading: false });
+      logger.error('投喂请求失败:', err);
+      errorHandler.handle(err, {
+        toastMsg: '投喂失败',
+        configContent: CLOUDPETS_CONFIG_HINT,
+      });
+    }
   },
 
-  fetchPlans() {
+  async fetchPlans() {
     const userInfo = wx.getStorageSync('userInfo');
     if (!userInfo || !userInfo.user_id) return;
-    
+
     this.setData({ loading: true });
-    const path = `/api/cloudpets/plans?user_id=${userInfo.user_id}`;
-    console.log('[API] 📤 GET', path);
-    cloudRequest.callContainer({
-      path,
-      success: res => {
-        logApiCall('fetchPlans', path, 'GET', null, res);
-        // callContainer 已返回业务数据
-        this.setData({
-          plans: res || [],
-          loading: false
-        });
-      },
-      fail: err => {
-        console.error('获取喂食计划失败:', err);
-        this.setData({ loading: false });
-        
-        // 检查是否是 503 服务未初始化
-        if (err.statusCode === 503) {
-          wx.showModal({
-            title: '服务未配置',
-            content: 'CloudPets 喂食器功能需要配置账号密码\n\n请在首页完成初始配置',
-            showCancel: true,
-            cancelText: '取消',
-            confirmText: '去配置',
-            success: (res) => {
-              if (res.confirm) {
-                // 跳转到首页进行配置
-                wx.reLaunch({
-                  url: '/pages/index/index'
-                });
-              }
-            }
-          });
-        } else {
-          wx.showToast({
-            title: '加载失败',
-            icon: 'error'
-          });
-        }
-      }
-    });
+    try {
+      const res = await api.cloudpets.getFeedingPlans(userInfo.user_id);
+      this.setData({
+        plans: res || [],
+        loading: false,
+      });
+    } catch (err) {
+      logger.error('获取喂食计划失败:', err);
+      this.setData({ loading: false });
+      errorHandler.handle(err, {
+        toastMsg: '加载失败',
+        configContent: CLOUDPETS_CONFIG_HINT,
+      });
+    }
   },
 
-  togglePlan(e) {
+  async togglePlan(e) {
     const index = e.currentTarget.dataset.index;
     const plans = this.data.plans.slice();
     const plan = {
       ...plans[index],
-      enabled: e.detail.value
+      enabled: e.detail.value,
     };
 
     plans[index] = plan;
     this.setData({ plans });
 
-    const path = `/api/cloudpets/plans/${plan.id}?user_id=${wx.getStorageSync('userInfo').user_id}`;
-    console.log('[API] 📤 PUT', path, plan);
-    cloudRequest.callContainer({
-      path,
-      method: 'PUT',
-      data: plan,
-      success: () => {
-        logApiCall('togglePlan', path, 'PUT', plan, 'ok');
-        wx.showToast({
-          title: e.detail.value ? '已启用' : '已禁用',
-          icon: 'success'
-        });
-        // 【优化】使用统一的数据更新通知接口
-        const app = getApp();
-        app.notifyDataUpdate('feeder', ['cloudpets_plans', 'cloudpets_servings']);
-      },
-      fail: err => {
-        console.error('更新喂食计划失败:', err);
-        plans[index] = {
-          ...plan,
-          enabled: !e.detail.value
-        };
-        this.setData({ plans });
-        
-        // 检查是否是 503 服务未初始化
-        if (err.statusCode === 503) {
-          wx.showModal({
-            title: '服务未配置',
-            content: 'CloudPets 喂食器功能需要配置账号密码\n\n请在首页完成初始配置',
-            showCancel: true,
-            cancelText: '取消',
-            confirmText: '去配置',
-            success: (res) => {
-              if (res.confirm) {
-                // 跳转到首页进行配置
-                wx.reLaunch({
-                  url: '/pages/index/index'
-                });
-              }
-            }
-          });
-        } else {
-          wx.showToast({
-            title: '操作失败',
-            icon: 'error'
-          });
-        }
-      }
-    });
+    const userId = wx.getStorageSync('userInfo').user_id;
+    try {
+      await api.cloudpets.updatePlan(plan.id, userId, plan);
+      wx.showToast({ title: e.detail.value ? '已启用' : '已禁用', icon: 'success' });
+      // 【优化】使用统一的数据更新通知接口
+      const app = getApp();
+      app.notifyDataUpdate('feeder', ['cloudpets_plans', 'cloudpets_servings']);
+    } catch (err) {
+      logger.error('更新喂食计划失败:', err);
+      // 回滚乐观更新
+      plans[index] = { ...plan, enabled: !e.detail.value };
+      this.setData({ plans });
+      errorHandler.handle(err, {
+        toastMsg: '操作失败',
+        configContent: CLOUDPETS_CONFIG_HINT,
+      });
+    }
   },
 
-  savePlans() {
-    wx.showToast({
-      title: '计划已实时保存',
-      icon: 'success'
-    });
-  },
 
   // 显示添加计划弹窗
   showAddPlanModal() {
@@ -265,7 +152,7 @@ Page({
       showAddPlanDialog: true,
       planTime: '',
       planAmount: 1,
-      planAmountIndex: 0
+      planAmountIndex: 0,
     });
   },
 
@@ -288,12 +175,12 @@ Page({
     const amounts = [1, 2, 3, 4, 5];
     this.setData({
       planAmountIndex: index,
-      planAmount: amounts[index]
+      planAmount: amounts[index],
     });
   },
 
   // 提交新计划
-  submitPlan() {
+  async submitPlan() {
     const { planTime, planAmount } = this.data;
 
     if (!planTime) {
@@ -301,172 +188,124 @@ Page({
       return;
     }
 
-    wx.showLoading({ title: '添加中...' });
-
+    const userId = wx.getStorageSync('userInfo').user_id;
     const newPlan = {
       time: planTime,
       amount: planAmount,
       enabled: true,
-      weekdays: [1, 2, 3, 4, 5, 6, 7] // 默认每天
+      weekdays: [1, 2, 3, 4, 5, 6, 7], // 默认每天
     };
 
-    const path = `/api/cloudpets/plans?user_id=${wx.getStorageSync('userInfo').user_id}`;
-    console.log('[API] 📤 POST', path, newPlan);
-    cloudRequest.callContainer({
-      path,
-      method: 'POST',
-      data: newPlan,
-      success: () => {
-        logApiCall('submitPlan', path, 'POST', newPlan, 'ok');
-        wx.hideLoading();
-        wx.showToast({ title: '添加成功', icon: 'success' });
-        this.closeAddPlanModal();
-        this.fetchPlans(); // 刷新计划列表
-        // 【优化】使用统一的数据更新通知接口
-        const app = getApp();
-        app.notifyDataUpdate('feeder', ['cloudpets_plans']);
-      },
-      fail: err => {
-        wx.hideLoading();
-        console.error('添加计划失败:', err);
-        
-        if (err.statusCode === 503) {
-          wx.showModal({
-            title: '服务未配置',
-            content: 'CloudPets 喂食器功能需要配置账号密码\n\n请在首页完成初始配置',
-            showCancel: true,
-            cancelText: '取消',
-            confirmText: '去配置',
-            success: (res) => {
-              if (res.confirm) {
-                wx.reLaunch({ url: '/pages/index/index' });
-              }
-            }
-          });
-        } else {
-          wx.showToast({ title: '添加失败', icon: 'error' });
-        }
-      }
-    });
+    wx.showLoading({ title: '添加中...' });
+
+    try {
+      await api.cloudpets.createPlan(userId, newPlan);
+      wx.hideLoading();
+      wx.showToast({ title: '添加成功', icon: 'success' });
+      this.closeAddPlanModal();
+      this.fetchPlans(); // 刷新计划列表
+      // 【优化】使用统一的数据更新通知接口
+      const app = getApp();
+      app.notifyDataUpdate('feeder', ['cloudpets_plans']);
+    } catch (err) {
+      wx.hideLoading();
+      logger.error('添加计划失败:', err);
+      errorHandler.handle(err, {
+        toastMsg: '添加失败',
+        configContent: CLOUDPETS_CONFIG_HINT,
+      });
+    }
   },
 
   // 删除计划
-  deletePlan(e) {
+  async deletePlan(e) {
     const planId = e.currentTarget.dataset.id;
 
     wx.showModal({
       title: '确认删除',
       content: '确定要删除这个喂食计划吗？',
-      success: (res) => {
-        if (res.confirm) {
-          wx.showLoading({ title: '删除中...' });
+      success: async (res) => {
+        if (!res.confirm) return;
 
-          const path = `/api/cloudpets/plans/${planId}?user_id=${wx.getStorageSync('userInfo').user_id}`;
-          console.log('[API] 📤 DELETE', path);
-          cloudRequest.callContainer({
-            path,
-            method: 'DELETE',
-            success: () => {
-              logApiCall('deletePlan', path, 'DELETE', null, 'ok');
-              wx.hideLoading();
-              wx.showToast({ title: '删除成功', icon: 'success' });
-              this.fetchPlans(); // 刷新计划列表
-              // 【优化】使用统一的数据更新通知接口
-              const app = getApp();
-              app.notifyDataUpdate('feeder', ['cloudpets_plans']);
-            },
-            fail: err => {
-              wx.hideLoading();
-              console.error('删除计划失败:', err);
-              
-              if (err.statusCode === 503) {
-                wx.showModal({
-                  title: '服务未配置',
-                  content: 'CloudPets 喂食器功能需要配置账号密码\n\n请在首页完成初始配置',
-                  showCancel: true,
-                  cancelText: '取消',
-                  confirmText: '去配置',
-                  success: (res) => {
-                    if (res.confirm) {
-                      wx.reLaunch({ url: '/pages/index/index' });
-                    }
-                  }
-                });
-              } else {
-                wx.showToast({ title: '删除失败', icon: 'error' });
-              }
-            }
+        const userId = wx.getStorageSync('userInfo').user_id;
+        wx.showLoading({ title: '删除中...' });
+
+        try {
+          await api.cloudpets.deletePlan(planId, userId);
+          wx.hideLoading();
+          wx.showToast({ title: '删除成功', icon: 'success' });
+          this.fetchPlans(); // 刷新计划列表
+          // 【优化】使用统一的数据更新通知接口
+          const app = getApp();
+          app.notifyDataUpdate('feeder', ['cloudpets_plans']);
+        } catch (err) {
+          wx.hideLoading();
+          logger.error('删除计划失败:', err);
+          errorHandler.handle(err, {
+            toastMsg: '删除失败',
+            configContent: CLOUDPETS_CONFIG_HINT,
           });
         }
-      }
+      },
     });
   },
-  
+
   // 下拉刷新
   async onPullDownRefresh() {
-    console.log('[喂食器] 下拉刷新')
-    
+    logger.debug('[喂食器] 下拉刷新');
     try {
-      await this.fetchPlans()
-      await this.fetchStatus()
-      
+      await this.fetchPlans();
+      await this.fetchStatus();
+
       wx.showToast({
         title: '刷新成功',
         icon: 'success',
-        duration: 1000
-      })
+        duration: 1000,
+      });
     } catch (err) {
-      console.error('刷新失败:', err)
+      logger.error('刷新失败:', err);
       wx.showToast({
         title: '刷新失败',
-        icon: 'none'
-      })
+        icon: 'none',
+      });
     } finally {
-      wx.stopPullDownRefresh()
+      wx.stopPullDownRefresh();
     }
   },
-  
+
   /**
    * 【新增】获取喂食器联网状态
-   * 下拉刷新时一并调用，补充设备实时状态信息
+   * 下拉刷新时一并调用，补充设备实时状态信息（非致命，失败仅记录日志）
    */
-  fetchStatus() {
+  async fetchStatus() {
     const userInfo = wx.getStorageSync('userInfo');
     if (!userInfo || !userInfo.user_id) return;
 
-    const path = `/api/cloudpets/feeder/status?user_id=${userInfo.user_id}`;
-    console.log('[API] 📤 GET', path);
-    cloudRequest.callContainer({
-      path,
-      method: 'GET',
-      success: res => {
-        logApiCall('fetchStatus', path, 'GET', null, res);
-        this.setData({ feederStatus: res });
-      },
-      fail: err => {
-        logApiCall('fetchStatus', path, 'GET', null, err, true);
-        console.warn('[Feeder] 获取设备状态失败（非致命）:', err);
-      }
-    });
+    try {
+      const res = await api.cloudpets.getFeederStatus(userInfo.user_id);
+      this.setData({ feederStatus: res });
+    } catch (err) {
+      logger.warn('[Feeder] 获取设备状态失败（非致命）:', err);
+    }
   },
 
   /**
    * 转发给朋友 - 通过页内分享按钮触发，仅分享当前设备
    */
-  onShareAppMessage(res) {
+  onShareAppMessage() {
     const token = this._pendingShareToken || '';
     this._pendingShareToken = '';
     return {
       title: this._shareTitle || '我的智能喂食器',
       path: token ? `/pages/index/index?share_token=${token}` : '/pages/feeder/feeder',
-      imageUrl: ''
-    }
+      imageUrl: '',
+    };
   },
 
   /**
    * 单设备分享：点击设备卡片上的分享按钮
    */
-  onDeviceShare() {
+  async onDeviceShare() {
     const userInfo = wx.getStorageSync('userInfo');
     if (!userInfo || !userInfo.user_id) {
       wx.showToast({ title: '请先登录', icon: 'none' });
@@ -475,28 +314,20 @@ Page({
 
     wx.showLoading({ title: '准备分享...', mask: true });
 
-    // 调用后端创建单设备分享记录
-    cloudRequest.callContainer({
-      path: '/api/share/create',
-      method: 'POST',
-      data: {
-        device_keys: ['cloudpets_cloudpets'],
-      },
-      success: (res) => {
-        wx.hideLoading();
-        if (res && res.share_token) {
-          this._pendingShareToken = res.share_token;
-          this._shareTitle = '分享智能喂食器';
-          // open-type="share" 将自动触发 onShareAppMessage
-        } else {
-          wx.showToast({ title: '分享创建失败', icon: 'none' });
-        }
-      },
-      fail: (err) => {
-        wx.hideLoading();
-        console.error('[Feeder] 创建分享失败:', err);
+    try {
+      const res = await api.share.create([deviceKeyFor('cloudpets')]);
+      wx.hideLoading();
+      if (res && res.share_token) {
+        this._pendingShareToken = res.share_token;
+        this._shareTitle = '分享智能喂食器';
+        // open-type="share" 将自动触发 onShareAppMessage
+      } else {
         wx.showToast({ title: '分享创建失败', icon: 'none' });
       }
-    });
-  }
+    } catch (err) {
+      wx.hideLoading();
+      logger.error('[Feeder] 创建分享失败:', err);
+      wx.showToast({ title: '分享创建失败', icon: 'none' });
+    }
+  },
 });

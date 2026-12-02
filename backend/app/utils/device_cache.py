@@ -37,20 +37,6 @@ class DeviceRecord:
     def device_key(self) -> str:
         return f"{self.platform}_{self.device_name}"
 
-    def to_dict(self) -> Dict[str, Any]:
-        return {
-            'platform': self.platform,
-            'device_name': self.device_name,
-            'device_key': self.device_key,
-            'is_ble': self.is_ble,
-            'is_complete': self.is_complete,
-            'has_account': bool(self.account),
-            'has_password': bool(self.password),
-            'has_token': bool(self.token),
-            'has_ble_address': bool(self.ble_address),
-        }
-
-
 class DeviceCacheManager:
     """设备缓存管理器（Redis 持久化）"""
 
@@ -191,34 +177,6 @@ class DeviceCacheManager:
         if data:
             data.pop(str(user_id), None)
             await redis_cache.set(self.DEVICE_CACHE_KEY, data, ttl=86400)
-
-    async def invalidate_platform(self, user_id: int, platform: str):
-        """清除单个用户单个平台的缓存"""
-        from backend.app.utils.redis_cache import redis_cache
-        data = await redis_cache.get(self.DEVICE_CACHE_KEY)
-        if data and str(user_id) in data:
-            data[str(user_id)].pop(platform, None)
-            await redis_cache.set(self.DEVICE_CACHE_KEY, data, ttl=86400)
-
-    async def invalidate_all(self):
-        """清空全部缓存"""
-        from backend.app.utils.redis_cache import redis_cache
-        await redis_cache.delete(self.DEVICE_CACHE_KEY)
-        self._loaded = False
-
-    # ==================== 统计 ====================
-
-    async def stats(self) -> Dict[str, Any]:
-        from backend.app.utils.redis_cache import redis_cache
-        data = await redis_cache.get(self.DEVICE_CACHE_KEY) or {}
-        total_users = len(data)
-        total_platforms = sum(len(plats) for plats in data.values())
-        return {
-            'loaded': self._loaded,
-            'users': total_users,
-            'platforms': total_platforms,
-        }
-
 
 # 全局单例
 device_cache = DeviceCacheManager()

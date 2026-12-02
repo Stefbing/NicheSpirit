@@ -1,4 +1,5 @@
-const cloudRequest = require('../../utils/cloud_request.js');
+const api = require('../../services/api.js');
+const logger = require('../../utils/logger.js');
 
 function maskPhone(phone) {
   if (!phone || phone.length < 7) return phone || '';
@@ -120,11 +121,7 @@ Page({
       });
       if (!loginRes.code) throw new Error('获取微信凭证失败');
 
-      const res = await cloudRequest.callContainer({
-        path: '/api/auth/silent-login',
-        method: 'POST',
-        data: { code: loginRes.code },
-      });
+      const res = await api.auth.silentLogin(loginRes.code);
 
       // 已绑定 → 静默登录成功 → 无缝跳转首页
       this.onLoginSuccess(res);
@@ -135,7 +132,7 @@ Page({
 
       // 诊断：静默登录失败原因分析
       if (errMsg.includes('timeout') || errMsg.includes('TIME_OUT') || errMsg.includes('ETIMEDOUT')) {
-        console.warn('[Login] ⚠ 静默登录请求超时（真机网络诊断：检查局域网连通性、防火墙、后端服务）');
+        logger.warn('[Login] ⚠ 静默登录请求超时（真机网络诊断：检查局域网连通性、防火墙、后端服务）');
       }
 
       if (sc === 401 || (detail && detail.code === 'UNBOUND')) {
@@ -239,32 +236,6 @@ Page({
     });
   },
 
-  async attemptSilentLogin() {
-    this.setData({ loginMode: MODE.LOADING, errorMsg: '', loading: false });
-    try {
-      const loginRes = await new Promise((resolve, reject) => {
-        wx.login({ success: resolve, fail: reject });
-      });
-      if (!loginRes.code) throw new Error('获取微信凭证失败');
-
-      const res = await cloudRequest.callContainer({
-        path: '/api/auth/silent-login',
-        method: 'POST',
-        data: { code: loginRes.code },
-      });
-      this.onLoginSuccess(res);
-    } catch (err) {
-      const sc = err?.statusCode;
-      const detail = err?.data?.detail || '';
-      if (sc === 401 || (detail && detail.code === 'UNBOUND')) {
-        // 未绑定 → 进入首次手机号注册/登录
-        this.startPhoneOnlyMode();
-      } else {
-        this.setData({ errorMsg: '网络异常，请重试' });
-        setTimeout(() => this.startPhoneOnlyMode(), 500);
-      }
-    }
-  },
 
   showLoginSelect(msg, lastPhone, force) {
     if (!force) {
@@ -346,13 +317,10 @@ Page({
     // 先查询手机号是否已注册，决定显示"登录中"还是"注册中"
     let isExisting = false;
     try {
-      const checkRes = await cloudRequest.callContainer({
-        path: `/api/auth/check-phone?phone=${phoneOnly}`,
-        method: 'GET',
-      });
+      const checkRes = await api.auth.checkPhone(phoneOnly);
       isExisting = checkRes.exists === true;
     } catch (err) {
-      console.warn('[Login] 检查手机号状态失败，默认注册流程:', err);
+      logger.warn('[Login] 检查手机号状态失败，默认注册流程:', err);
     }
 
     this.setData({ loading: true, errorMsg: '', loadingText: isExisting ? '登录中…' : '注册中…' });
@@ -406,11 +374,7 @@ Page({
       });
       if (!loginRes.code) throw new Error('获取微信凭证失败');
 
-      const res = await cloudRequest.callContainer({
-        path: '/api/auth/bind',
-        method: 'POST',
-        data: { account, password, code: loginRes.code },
-      });
+      const res = await api.auth.bind({ account, password, code: loginRes.code });
 
       // 登录成功
       if (preventSilent) wx.setStorageSync('preventSilentLogin', true);
@@ -444,11 +408,7 @@ Page({
                     this.setData({ errorMsg: '获取微信凭证失败', loading: false });
                     return;
                   }
-                  const res2 = await cloudRequest.callContainer({
-                    path: '/api/auth/bind',
-                    method: 'POST',
-                    data: { account, password, code: loginRes2.code, force_bind: true },
-                  });
+                  const res2 = await api.auth.bind({ account, password, code: loginRes2.code, force_bind: true });
                   if (preventSilent) wx.setStorageSync('preventSilentLogin', true);
                   if (clearLogoutPhone) wx.setStorageSync('lastLogoutPhone', '');
                   this.onLoginSuccess(res2);
@@ -465,11 +425,7 @@ Page({
                     this.setData({ errorMsg: '获取微信凭证失败', loading: false });
                     return;
                   }
-                  const res2 = await cloudRequest.callContainer({
-                    path: '/api/auth/bind',
-                    method: 'POST',
-                    data: { account, password, code: loginRes2.code, skip_bind: true },
-                  });
+                  const res2 = await api.auth.bind({ account, password, code: loginRes2.code, skip_bind: true });
                   if (preventSilent) wx.setStorageSync('preventSilentLogin', true);
                   if (clearLogoutPhone) wx.setStorageSync('lastLogoutPhone', '');
                   this.onLoginSuccess(res2);
@@ -516,7 +472,7 @@ Page({
       openid,
       nickname: nickname || `用户${phone_number.slice(-4)}`,
     });
-    console.log('[Login] ✅ 登录成功，user_id:', user_id);
+    logger.info('[Login] ✅ 登录成功，user_id:', user_id);
     wx.showLoading({ title: '正在进入…', mask: true });
     // 【修复】如果有待处理的分享 token，带到 URL 中，防止 reLaunch 后丢失
     const app = getApp();
@@ -529,9 +485,6 @@ Page({
 
   // ==================== 静默登录 ====================
 
-  onSilentLogin() {
-    this._performSilentLoginWithPullDown();
-  },
 
   onPullDownRefresh() {
     if (this.data.loginMode === MODE.SELECT) {
@@ -551,11 +504,7 @@ Page({
       });
       if (!loginRes.code) throw new Error('获取微信凭证失败');
 
-      const res = await cloudRequest.callContainer({
-        path: '/api/auth/silent-login',
-        method: 'POST',
-        data: { code: loginRes.code },
-      });
+      const res = await api.auth.silentLogin(loginRes.code);
       wx.hideLoading();
       wx.stopPullDownRefresh();
       this.onLoginSuccess(res);

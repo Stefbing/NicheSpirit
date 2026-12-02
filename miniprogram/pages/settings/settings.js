@@ -1,4 +1,5 @@
-const cloudRequest = require('../../utils/cloud_request.js');
+const api = require('../../services/api.js');
+const logger = require('../../utils/logger.js');
 
 /**
  * 手机号脱敏
@@ -10,7 +11,6 @@ function maskPhone(phone) {
 
 Page({
   data: {
-    nickName: '',
     phoneDisplay: '',
     avatarChar: '',
     userId: null,
@@ -30,7 +30,6 @@ Page({
     showExpiryModal: false,
     editShareId: null,
     editShareName: '',
-    editExpiryHours: 24,
     editExpiryInput: '24',
   },
 
@@ -49,7 +48,6 @@ Page({
     const nickname = userInfo.nickname || '用户';
 
     this.setData({
-      nickName: nickname,
       phoneDisplay: maskPhone(phone),
       avatarChar: nickname.charAt(0),
       userId: userInfo.user_id,
@@ -108,7 +106,7 @@ Page({
 
       this.setData({ deviceList });
     } catch (err) {
-      console.error('[Settings] 加载设备配置状态失败:', err);
+      logger.error('[Settings] 加载设备配置状态失败:', err);
       this.setData({
         deviceList: platforms.map(p => ({ ...p, configured: false, maskedAccount: '', is_shared: false })),
       });
@@ -126,10 +124,7 @@ Page({
 
     this.setData({ shareListLoading: true });
     try {
-      const res = await cloudRequest.callContainer({
-        path: `/api/share/manage-list?user_id=${userId}`,
-        method: 'GET',
-      });
+      const res = await api.share.getManageList();
 
       const shares = (res && res.shares) || [];
       // 格式化显示
@@ -175,7 +170,7 @@ Page({
 
       this.setData({ shareList, shareListLoading: false });
     } catch (err) {
-      console.error('[Settings] 加载分享列表失败:', err);
+      logger.error('[Settings] 加载分享列表失败:', err);
       this.setData({ shareListLoading: false });
     }
   },
@@ -199,7 +194,6 @@ Page({
       showExpiryModal: true,
       editShareId: shareId,
       editShareName: share.to_user_nickname || '好友',
-      editExpiryHours: Math.max(1, Math.ceil(share.remaining_hours || 24)),
       editExpiryInput: String(Math.max(1, Math.ceil(share.remaining_hours || 24))),
     });
   },
@@ -229,17 +223,7 @@ Page({
     wx.showLoading({ title: '更新中…', mask: true });
     try {
       const userInfo = wx.getStorageSync('userInfo');
-      const token = wx.getStorageSync('token');
-      const res = await cloudRequest.callContainer({
-        path: '/api/share/update-expiry',
-        method: 'POST',
-        data: {
-          share_id: this.data.editShareId,
-          user_id: userInfo.user_id,
-          expire_hours: hours,
-        },
-        header: token ? { Authorization: `Bearer ${token}` } : {},
-      });
+      const res = await api.share.updateExpiry(this.data.editShareId, hours);
 
       wx.hideLoading();
       this.closeExpiryModal();
@@ -284,12 +268,7 @@ Page({
     wx.showLoading({ title: '撤销中…', mask: true });
     try {
       const userInfo = wx.getStorageSync('userInfo');
-      const token = wx.getStorageSync('token');
-      await cloudRequest.callContainer({
-        path: `/api/share/revoke?share_id=${shareId}&user_id=${userInfo.user_id}`,
-        method: 'POST',
-        header: token ? { Authorization: `Bearer ${token}` } : {},
-      });
+      await api.share.revoke(shareId);
       wx.hideLoading();
       wx.showToast({ title: '已撤销', icon: 'success', duration: 1500 });
       this.loadShareManagement();
@@ -323,16 +302,7 @@ Page({
     wx.showLoading({ title: '修改中...' });
     try {
       const userInfo = wx.getStorageSync('userInfo');
-      const token = wx.getStorageSync('token');
-      await cloudRequest.callContainer({
-        path: '/api/auth/change-password',
-        method: 'POST',
-        data: {
-          user_id: userInfo.user_id,
-          password: newPassword,
-        },
-        header: token ? { Authorization: `Bearer ${token}` } : {},
-      });
+      await api.auth.changePassword(userInfo.user_id, newPassword);
       wx.hideLoading();
       wx.showToast({ title: '密码修改成功', icon: 'success' });
     } catch (err) {
@@ -375,13 +345,7 @@ Page({
     wx.showLoading({ title: '正在注销...', mask: true });
     try {
       const userInfo = wx.getStorageSync('userInfo');
-      const token = wx.getStorageSync('token');
-      await cloudRequest.callContainer({
-        path: '/api/auth/delete-account',
-        method: 'POST',
-        data: { user_id: userInfo.user_id },
-        header: token ? { Authorization: `Bearer ${token}` } : {},
-      });
+      await api.auth.deleteAccount(userInfo.user_id);
 
       wx.removeStorageSync('userInfo');
       wx.removeStorageSync('token');
@@ -457,22 +421,15 @@ Page({
 
     try {
       const isScale = editAccountPlatform === 'xiaomi';
-      const path = isScale
-        ? `/api/devices/scale/bind?user_id=${userId}`
-        : '/api/devices/add';
 
-      await cloudRequest.callContainer({
-        path,
-        method: 'POST',
-        data: isScale
-          ? { device_id: editAccountValue, device_name: editPasswordValue || 'MIBFS' }
-          : {
-              device_type: editAccountPlatform,
-              platform: editAccountPlatform,
-              account: editAccountValue,
-              password: editPasswordValue,
-            },
-      });
+      await (isScale
+        ? api.devices.bindScale(userId, { device_id: editAccountValue, device_name: editPasswordValue || 'MIBFS' })
+        : api.devices.add(userId, {
+            device_type: editAccountPlatform,
+            platform: editAccountPlatform,
+            account: editAccountValue,
+            password: editPasswordValue,
+          }));
 
       wx.hideLoading();
       wx.showToast({ title: '账号更新成功', icon: 'success', duration: 1500 });
@@ -488,4 +445,7 @@ Page({
       this.setData({ editIsSaving: false });
     }
   },
+
+  // 阻止 modal 内部点击冒泡到遮罩层（wxml catchtap="stopPropagation"）
+  stopPropagation() {},
 });

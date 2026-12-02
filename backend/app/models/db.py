@@ -84,6 +84,39 @@ def init_db():
             logger.info(f"✅ 数据库表结构完整，共发现 {len(existing_tables)} 个表")
             logger.info(f"📝 表列表：{', '.join(existing_tables)}")
 
+    # 无论表结构是否新建，都执行全局配置 seed（幂等），
+    # 确保 systemconfig 中的微信凭证/Token 有效期等始终存在，避免启动后配置缺失
+    seed_global_configs()
+
+
+def seed_global_configs():
+    """
+    从 database/seed_config.sql 读取并执行全局配置的初始化数据（幂等）。
+    该脚本仅包含 INSERT ... ON DUPLICATE KEY UPDATE，可安全重复执行。
+    路径解析基于本文件位置向上 3 级（backend/app/models -> 仓库根）定位 database/ 目录，
+    不依赖当前工作目录，兼容 uvicorn 从不同目录启动与 Vercel 构建环境。
+    """
+    from pathlib import Path
+    from sqlalchemy import text
+
+    seed_path = Path(__file__).resolve().parents[3] / "database" / "seed_config.sql"
+    if not seed_path.exists():
+        logger.warning(f"⚠ 未找到全局配置 seed 脚本：{seed_path}，跳过 seed（如需默认配置请确保该文件存在）")
+        return
+
+    try:
+        raw = seed_path.read_text(encoding="utf-8")
+        # 按分号拆分语句（脚本仅含注释 + 单条多行 INSERT，拆分后过滤空语句即可）
+        statements = [s.strip() for s in raw.split(";") if s.strip() and not s.strip().startswith("--")]
+        with engine.begin() as conn:
+            for stmt in statements:
+                conn.execute(text(stmt))
+        logger.info(f"✅ 全局配置 seed 执行完成（{len(statements)} 条语句），路径：{seed_path}")
+    except Exception as e:
+        # seed 失败不应阻断启动；记录明确告警，便于定位（配置缺失会在首次请求时暴露 500）
+        logger.error(f"❌ 全局配置 seed 执行失败：{e}")
+
+
 def get_session():
     with Session(engine) as session:
         yield session
